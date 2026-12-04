@@ -1468,6 +1468,7 @@ mod tests {
     }
 
     /// git in `root` with a toy identity; its stdout. Test code only: the reader itself never runs git.
+    #[cfg(unix)]
     fn git_out(root: &Path, args: &[&str], stdin: Option<&str>) -> String {
         use std::io::Write;
         let mut child = Command::new("git")
@@ -1570,6 +1571,7 @@ mod tests {
     }
 
     /// Runs `read` on its own thread; panics when it has not finished within 10 s (a blocking read).
+    #[cfg(unix)]
     fn within_10s<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> T {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
