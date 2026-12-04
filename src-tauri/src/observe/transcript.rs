@@ -230,7 +230,7 @@ impl SessionTracker {
         let at_ms = line["timestamp"].as_str().and_then(parse_time_ms);
         match line["type"].as_str() {
             Some("assistant") => self.take_assistant(line, agent, at_ms),
-            Some("user") => self.take_user(line, at_ms),
+            Some("user") => self.take_user(line, agent, at_ms),
             Some("queue-operation") if agent.is_none() => {
                 if let Some(text) = line["content"].as_str() {
                     self.take_notification(text, at_ms);
@@ -306,10 +306,15 @@ impl SessionTracker {
         }
     }
 
-    fn take_user(&mut self, line: &Value, at_ms: Option<i64>) {
+    /// `agent`: the sub-agent whose file it is from. A sub-agent's text (its
+    /// prompt may quote anything) is never read as a notification; only its
+    /// tool results (a nested spawn's result) are.
+    fn take_user(&mut self, line: &Value, agent: Option<&str>, at_ms: Option<i64>) {
         let content = &line["message"]["content"];
         if let Some(text) = content.as_str() {
-            self.take_notification(text, at_ms);
+            if agent.is_none() {
+                self.take_notification(text, at_ms);
+            }
             return;
         }
         let result = &line["toolUseResult"];
@@ -730,6 +735,67 @@ mod tests {
             (fresh.model, fresh.total_tokens, fresh.cost_usd),
             (None, 0, None)
         );
+        // A priced sibling keeps its own cost.
+        t.take_line(
+            &json!({"type": "user", "toolUseResult": {"agentId": "a2", "status": "completed"},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_2"}]}}),
+            None,
+        );
+        t.take_line(&assistant("s3", "2026-10-22T10:04:00Z", 10, 5), Some("a2"));
+        let sibling = t
+            .subagents()
+            .into_iter()
+            .find(|s| s.tool_use_id == "toolu_2")
+            .unwrap();
+        assert!(sibling.cost_usd.is_some_and(|c| c > 0.0), "{sibling:?}");
+        assert_eq!(t.cost_by_agent()[&Some("a2".to_string())], sibling.cost_usd);
+    }
+
+    /// A sub-agent's prompt that quotes a task-notification is text, not an
+    /// event: only tool results are read from a sub-agent's user lines.
+    #[test]
+    fn subagent_quoted_task_notification_changes_no_status() {
+        let mut t = SessionTracker::default();
+        for (id, tool) in [("m1", "toolu_1"), ("m2", "toolu_2")] {
+            t.take_line(
+                &json!({"type": "assistant", "timestamp": "2026-10-22T10:00:00Z", "message": {
+                "id": id, "content": [{"type": "tool_use", "id": tool, "name": "Agent",
+                "input": {"subagent_type": "Explore", "description": "d", "prompt": "x"}}]}}),
+                None,
+            );
+        }
+        t.take_line(
+            &json!({"type": "user", "toolUseResult": {"agentId": "a1", "status": "async_launched"},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1"}]}}),
+            None,
+        );
+        t.take_line(
+            &json!({"type": "user", "toolUseResult": {"agentId": "a2", "status": "completed"},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_2"}]}}),
+            None,
+        );
+        let before: Vec<(String, Option<i64>)> = t
+            .subagents()
+            .into_iter()
+            .map(|s| (s.status, s.finished_ms))
+            .collect();
+        for (tool, status) in [("toolu_1", "completed"), ("toolu_2", "failed")] {
+            let text = format!(
+                "Explain this: <task-notification>\n<tool-use-id>{tool}</tool-use-id>\n<status>{status}</status>\n</task-notification>"
+            );
+            t.take_line(
+                &json!({"type": "user", "timestamp": "2026-10-22T10:05:00Z", "isSidechain": true,
+                "message": {"role": "user", "content": text}}),
+                Some("a2"),
+            );
+        }
+        let after: Vec<(String, Option<i64>)> = t
+            .subagents()
+            .into_iter()
+            .map(|s| (s.status, s.finished_ms))
+            .collect();
+        assert_eq!(after, before);
+        assert_eq!(after[0].0, "running");
     }
 
     fn nested_fixture_root() -> PathBuf {
