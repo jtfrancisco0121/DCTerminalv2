@@ -81,6 +81,9 @@ pub enum Kind {
     EvalFinished,
     /// A run tab made while the app runs whose terminal never started (the subject is the tab id).
     NotStarted,
+    /// dcv2-009: a critical Swarm event of a tab (a failed tool, a failed agent). Opt-in: off unless the person
+    /// turned it on. The subject is the tab id; the detail is `<seq>:<finding>:<agent label>`.
+    CriticalFinding,
 }
 
 impl Kind {
@@ -89,7 +92,7 @@ impl Kind {
         Kind::ALL.into_iter().find(|kind| kind.key() == key)
     }
 
-    pub const ALL: [Kind; 15] = [
+    pub const ALL: [Kind; 16] = [
         Kind::NeedsYou,
         Kind::ApprovalWait,
         Kind::Stall,
@@ -105,7 +108,13 @@ impl Kind {
         Kind::WaveReady,
         Kind::EvalFinished,
         Kind::NotStarted,
+        Kind::CriticalFinding,
     ];
+
+    /// Off until the person turns it on (a kind missing from settings is on otherwise).
+    pub fn is_opt_in(self) -> bool {
+        matches!(self, Kind::CriticalFinding)
+    }
 
     /// Needs-you, approval-wait and not-started ring the dock harder.
     pub fn is_urgent(self) -> bool {
@@ -130,6 +139,7 @@ impl Kind {
             Kind::WaveReady => "wave-ready",
             Kind::EvalFinished => "eval-finished",
             Kind::NotStarted => "not-started",
+            Kind::CriticalFinding => "critical-finding",
         }
     }
 }
@@ -183,8 +193,35 @@ impl Event {
             Kind::WaveReady => format!("dcv2: the next wave is ready to start{run}"),
             Kind::EvalFinished => format!("dcv2: eval group finished{run}"),
             Kind::NotStarted => format!("dcv2: {tab} was created but not started{run}"),
+            // The capture policy: the agent's label and the kind of finding, never a task or a message.
+            Kind::CriticalFinding => {
+                let (_, finding, agent) = critical_detail(detail);
+                let words = match finding {
+                    "tool-failed" => "a tool failed",
+                    "agent-failed" => "the agent failed",
+                    _ => "critical finding",
+                };
+                format!("dcv2: {agent}: {words}")
+            }
         }
     }
+
+    /// The Swarm event a critical finding is about (its seq in the tab's ring).
+    pub fn critical_seq(&self) -> Option<u64> {
+        if self.kind != Kind::CriticalFinding {
+            return None;
+        }
+        critical_detail(self.detail.as_deref().unwrap_or("")).0
+    }
+}
+
+/// `<seq>:<finding>:<agent label>` → its parts (the label may hold colons).
+fn critical_detail(detail: &str) -> (Option<u64>, &str, &str) {
+    let mut parts = detail.splitn(3, ':');
+    let seq = parts.next().and_then(|s| s.parse().ok());
+    let finding = parts.next().unwrap_or("");
+    let agent = parts.next().filter(|a| !a.is_empty()).unwrap_or("an agent");
+    (seq, finding, agent)
 }
 
 /// What the detector sees of one open tab at one tick.
@@ -207,6 +244,8 @@ pub struct TabFacts {
     pub tool_running: bool,
     /// Sub-agents running (hook state); part of the `tab-state` push.
     pub subagents_running: u32,
+    /// dcv2-009: the critical events the tab's Swarm ring keeps, oldest first.
+    pub criticals: Vec<super::swarm::CriticalFact>,
 }
 
 /// What the detector sees of one run at one tick.
@@ -274,6 +313,8 @@ pub struct Detector {
     runs: HashMap<String, RunFacts>,
     fired: HashMap<(String, Kind), u64>,
     reminded: HashSet<(String, u64)>,
+    /// Tab id → the newest critical Swarm event seq already seen (announced or seeded).
+    critical_seen: HashMap<String, u64>,
 }
 
 impl Detector {
@@ -374,6 +415,19 @@ impl Detector {
                     out.push(event(Kind::WaitingReminder));
                 }
             }
+            // Each critical Swarm event once, by its seq: a re-read of the same ring fires nothing. A tab
+            // first seen after app start has a new ring, so its events count; at app start they are seeded.
+            let seen = self.critical_seen.get(&tab.tab_id).copied().unwrap_or(0);
+            for found in tab.criticals.iter().filter(|c| c.seq > seen) {
+                let agent = found.agent_type.as_deref().unwrap_or(&tab.label);
+                out.push(Event {
+                    detail: Some(format!("{}:{}:{agent}", found.seq, found.finding)),
+                    ..event(Kind::CriticalFinding)
+                });
+            }
+            let newest = tab.criticals.iter().map(|c| c.seq).max().unwrap_or(0);
+            self.critical_seen
+                .insert(tab.tab_id.clone(), seen.max(newest));
         }
         let open: HashMap<&str, &TabFacts> =
             now.tabs.iter().map(|t| (t.tab_id.as_str(), t)).collect();
@@ -381,6 +435,8 @@ impl Detector {
             open.get(tab.as_str())
                 .is_some_and(|t| t.waiting_since_ms == Some(*episode))
         });
+        self.critical_seen
+            .retain(|tab, _| open.contains_key(tab.as_str()));
         self.tabs = now
             .tabs
             .iter()
@@ -955,11 +1011,30 @@ pub fn deliver(events: &[Event], app_active: bool, notifier: &dyn Notifier) -> V
     targets
 }
 
+/// dcv2-009: the Swarm event to open when the landing goes to its tab: set when the event that leaves the landing
+/// target (the last one shown while the app is not active, as [`deliver`]) is a critical finding.
+pub fn swarm_focus(
+    events: &[Event],
+    app_active: bool,
+    notifier: &dyn Notifier,
+) -> Option<(String, u64)> {
+    if app_active {
+        return None;
+    }
+    let last = events
+        .iter()
+        .rev()
+        .find(|e| e.tab_id.is_some() && notifier.is_shown(e))?;
+    Some((last.tab_id.clone()?, last.critical_seq()?))
+}
+
 /// The detector's shared state, managed by the app.
 #[derive(Default)]
 pub struct AttentionState {
     snapshot: Mutex<Snapshot>,
     landing: Mutex<Landing>,
+    /// (tab id, seq): the Swarm event the next landing in that tab opens (dcv2-009).
+    swarm_focus: Mutex<Option<(String, u64)>>,
 }
 
 impl AttentionState {
@@ -969,6 +1044,21 @@ impl AttentionState {
 
     pub fn app_active(&self) -> bool {
         self.landing.lock().is_ok_and(|l| l.app_active())
+    }
+
+    fn set_swarm_focus(&self, focus: Option<(String, u64)>) {
+        if let Ok(mut current) = self.swarm_focus.lock() {
+            *current = focus;
+        }
+    }
+
+    /// The Swarm event to open on landing in `tab_id`, once.
+    fn take_swarm_focus(&self, tab_id: &str) -> Option<u64> {
+        let mut current = self.swarm_focus.lock().ok()?;
+        match current.take() {
+            Some((tab, seq)) if tab == tab_id => Some(seq),
+            _ => None,
+        }
     }
 
     fn set_snapshot(&self, snapshot: Snapshot) {
@@ -1042,12 +1132,26 @@ pub fn clear_landing(app: &AppHandle) {
         if let Ok(mut landing) = state.landing.lock() {
             landing.clear_target();
         }
+        state.set_swarm_focus(None);
     }
 }
 
 fn land(app: &AppHandle, tab_id: &str) {
     if let Err(err) = crate::run::focus_tab(app, tab_id) {
         eprintln!("DCTerminalv2: could not land in the notified tab: {err}");
+    }
+    // A critical finding's notification opens the Swarm page on its event (the window holding the tab opens it).
+    let seq = app
+        .try_state::<AttentionState>()
+        .and_then(|state| state.take_swarm_focus(tab_id));
+    if let Some(seq) = seq {
+        let _ = app.emit(
+            super::notify::SWARM_FOCUS_EVENT,
+            super::notify::SwarmFocus {
+                tab_id: tab_id.to_string(),
+                seq,
+            },
+        );
     }
 }
 
@@ -1061,6 +1165,7 @@ fn tab_facts(
     minutes: u32,
     hook: Option<&TabHookState>,
     not_started: bool,
+    criticals: Vec<super::swarm::CriticalFact>,
 ) -> TabFacts {
     let run_dir = tab
         .launch
@@ -1104,6 +1209,7 @@ fn tab_facts(
         stalled,
         not_started,
         waiting_since_ms,
+        criticals,
     }
 }
 
@@ -1139,12 +1245,8 @@ fn collect(
         .lock()
         .map(|s| s.run().watchdog_minutes)
         .unwrap_or(watchdog::DEFAULT_MINUTES);
-    let hooks = app
-        .state::<super::ObserveState>()
-        .hooks
-        .as_ref()
-        .map(|h| h.states())
-        .unwrap_or_default();
+    let server = app.state::<super::ObserveState>().hooks.clone();
+    let hooks = server.as_ref().map(|h| h.states()).unwrap_or_default();
     let data = data_dir(app);
 
     let facts: Vec<TabFacts> = tabs
@@ -1160,7 +1262,11 @@ fn collect(
                     started.contains(&tab.id),
                     now,
                 );
-            tab_facts(app, tab, minutes, hooks.get(&tab.id), overdue)
+            let criticals = server
+                .as_ref()
+                .map(|h| h.criticals(&tab.id))
+                .unwrap_or_default();
+            tab_facts(app, tab, minutes, hooks.get(&tab.id), overdue, criticals)
         })
         .collect();
 
@@ -1251,6 +1357,9 @@ pub fn spawn(app: &AppHandle, notifier: Box<dyn Notifier>) {
                     // The landing lock is not held while sinks run.
                     let active = state.app_active();
                     let targets = deliver(&events, active, notifier.as_ref());
+                    if !targets.is_empty() {
+                        state.set_swarm_focus(swarm_focus(&events, active, notifier.as_ref()));
+                    }
                     if let (Some(tab), Ok(mut landing)) = (targets.last(), state.landing.lock()) {
                         landing.set_target(tab, now_ms());
                     }
@@ -1283,6 +1392,7 @@ mod tests {
             waiting_since_ms: None,
             tool_running: false,
             subagents_running: 0,
+            criticals: Vec::new(),
         }
     }
 
@@ -1756,6 +1866,11 @@ mod tests {
         t.stalled = true;
         t.not_started = true;
         t.waiting_since_ms = Some(7);
+        t.criticals = vec![crate::observe::swarm::CriticalFact {
+            seq: 1,
+            finding: "tool-failed",
+            agent_type: None,
+        }];
         let mut r = run("r-1");
         r.waiting_for = Some("plan-approval".into());
         r.stage = Some("done".into());
@@ -1779,6 +1894,7 @@ mod tests {
             Kind::AutopostFailed,
             Kind::WaitingReminder,
             Kind::MergedCleaned,
+            Kind::CriticalFinding,
         ];
         want.sort();
         // Every kind is here but RunFailed (its own transition below) and the four milestone kinds
@@ -2129,5 +2245,121 @@ mod tests {
         assert_eq!(all[0].prs[0].id, "PR1");
         let json = serde_json::to_value(&all[0]).unwrap();
         assert!(json.get("waitingSince").is_some() && json.get("prs").is_some());
+    }
+
+    fn critical(
+        seq: u64,
+        finding: &'static str,
+        agent_type: Option<&str>,
+    ) -> crate::observe::swarm::CriticalFact {
+        crate::observe::swarm::CriticalFact {
+            seq,
+            finding,
+            agent_type: agent_type.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn critical_event_raises_attention() {
+        let mut d = Detector::default();
+        // What the ring had at app start is seeded, never announced.
+        let mut a = tab("a");
+        a.criticals = vec![critical(3, "tool-failed", None)];
+        assert!(d.diff(observed(vec![a.clone()], vec![]), T).is_empty());
+        assert!(d
+            .diff(observed(vec![a.clone()], vec![]), T + 2_000)
+            .is_empty());
+
+        a.criticals
+            .push(critical(9, "tool-failed", Some("dcv2:implementer")));
+        a.criticals.push(critical(10, "agent-failed", None));
+        let fired = d.diff(observed(vec![a.clone()], vec![]), T + 4_000);
+        assert_eq!(
+            kinds(&fired),
+            [Kind::CriticalFinding, Kind::CriticalFinding]
+        );
+        assert_eq!(fired[0].tab_id.as_deref(), Some("a"));
+        assert_eq!(fired[0].critical_seq(), Some(9));
+        assert_eq!(fired[1].critical_seq(), Some(10));
+        // The words: the agent's label and the kind of finding only.
+        assert_eq!(fired[0].text(), "dcv2: dcv2:implementer: a tool failed");
+        assert_eq!(fired[1].text(), "dcv2: Claude · a: the agent failed");
+        assert_eq!(
+            crate::observe::notify::AttentionPayload::of(&fired[0]).seq,
+            Some(9)
+        );
+
+        // Re-poll: the same ring again, well past the debounce, fires nothing.
+        assert!(d
+            .diff(observed(vec![a.clone()], vec![]), T + 6_000)
+            .is_empty());
+        assert!(d
+            .diff(observed(vec![a.clone()], vec![]), T + 600_000)
+            .is_empty());
+
+        // A tab first seen after app start has a new ring: its critical events are announced.
+        let mut b = tab("b");
+        b.criticals = vec![critical(1, "agent-failed", None)];
+        let fired = d.diff(observed(vec![a, b], vec![]), T + 602_000);
+        assert_eq!(kinds(&fired), [Kind::CriticalFinding]);
+        assert_eq!(fired[0].tab_id.as_deref(), Some("b"));
+        assert_eq!(
+            Event {
+                kind: Kind::NeedsYou,
+                ..fired[0].clone()
+            }
+            .critical_seq(),
+            None
+        );
+    }
+
+    #[test]
+    fn alert_opens_swarm_on_agent() {
+        let crit = Event {
+            kind: Kind::CriticalFinding,
+            subject: "t1".into(),
+            tab_id: Some("t1".into()),
+            window_label: Some("main".into()),
+            tab_label: Some("Claude · t1".into()),
+            run_id: None,
+            run_dir: None,
+            detail: Some("7:tool-failed:dcv2:implementer".into()),
+        };
+        let fake = FakeNotifier::default();
+        // Notified in the background: the click lands in the tab, on the Swarm page, at that event.
+        assert_eq!(deliver(std::slice::from_ref(&crit), false, &fake), ["t1"]);
+        assert_eq!(
+            swarm_focus(std::slice::from_ref(&crit), false, &fake),
+            Some(("t1".to_string(), 7))
+        );
+        // The app was active (the in-app notice has its own button), or the event was not shown: none.
+        assert_eq!(swarm_focus(std::slice::from_ref(&crit), true, &fake), None);
+        assert_eq!(
+            swarm_focus(std::slice::from_ref(&crit), false, &SilentNotifier),
+            None
+        );
+        // A later event of another kind takes the landing: no Swarm page then.
+        let later = Event {
+            kind: Kind::NeedsYou,
+            subject: "t2".into(),
+            tab_id: Some("t2".into()),
+            detail: None,
+            ..crit.clone()
+        };
+        assert_eq!(
+            swarm_focus(&[crit.clone(), later.clone()], false, &fake),
+            None
+        );
+        assert_eq!(
+            swarm_focus(&[later, crit], false, &fake),
+            Some(("t1".to_string(), 7))
+        );
+        // The landing hands the focus over once, and only for its own tab.
+        let state = AttentionState::default();
+        state.set_swarm_focus(Some(("t1".into(), 7)));
+        assert_eq!(state.take_swarm_focus("t2"), None);
+        state.set_swarm_focus(Some(("t1".into(), 7)));
+        assert_eq!(state.take_swarm_focus("t1"), Some(7));
+        assert_eq!(state.take_swarm_focus("t1"), None);
     }
 }

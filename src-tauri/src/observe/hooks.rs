@@ -448,6 +448,16 @@ impl HookServer {
         }
     }
 
+    /// The tab's kept critical events (dcv2-009), copied under the lock.
+    pub fn criticals(&self, tab_id: &str) -> Vec<super::swarm::CriticalFact> {
+        let shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        shared
+            .rings
+            .get(tab_id)
+            .map(|ring| ring.criticals())
+            .unwrap_or_default()
+    }
+
     /// Whether the tab has a ring (tests: `forget_tab` frees it).
     #[cfg(test)]
     pub fn has_ring(&self, tab_id: &str) -> bool {
