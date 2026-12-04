@@ -100,6 +100,8 @@ pub struct PrView {
     pub note: Option<String>,
     pub stories_done: Option<i64>,
     pub stories_total: Option<i64>,
+    /// `prs[].dependsOn`: the PR ids that must be reviewed before this one starts (non-string entries are left out).
+    pub depends_on: Vec<String>,
     pub check: CheckView,
     pub review: ReviewView,
     pub pr_url: Option<String>,
@@ -517,6 +519,15 @@ fn parse_pr(pr: &Value, index: usize) -> PrView {
         note: s(pr, "note"),
         stories_done: i(stories, "done"),
         stories_total: i(stories, "total"),
+        depends_on: pr
+            .get("dependsOn")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|id| id.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
         check: CheckView {
             command: s(check, "command"),
             result: s(check, "result"),
@@ -1048,6 +1059,31 @@ mod tests {
         assert!(!has_known_schema(&json!({"schema": 1.0})));
         assert!(!has_known_schema(&json!({})));
         assert!(parse_status(&json!([1])).is_err());
+    }
+
+    #[test]
+    fn pr_depends_on_is_read_and_a_bad_value_is_empty() {
+        let view = parse_status(&json!({"schema": 1, "prs": [
+            {"id": "PR1"},
+            {"id": "PR2", "dependsOn": ["PR1"]},
+            {"id": "PR3", "dependsOn": ["PR1", 2, null, "PR2"]},
+            {"id": "PR4", "dependsOn": "PR1"}
+        ]}))
+        .unwrap();
+        let deps: Vec<Vec<String>> = view.prs.iter().map(|p| p.depends_on.clone()).collect();
+        assert_eq!(
+            deps,
+            [
+                vec![],
+                vec!["PR1".to_string()],
+                vec!["PR1".into(), "PR2".into()],
+                vec![]
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&view.prs[1]).unwrap()["dependsOn"],
+            json!(["PR1"])
+        );
     }
 
     #[test]

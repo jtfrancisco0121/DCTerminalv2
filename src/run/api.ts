@@ -143,6 +143,8 @@ export type PrView = {
   note: string | null;
   storiesDone: number | null;
   storiesTotal: number | null;
+  /** `prs[].dependsOn`: the PR ids that must be reviewed before this one starts. Missing from an older backend. */
+  dependsOn?: string[];
   check: { command: string | null; result: string | null; summary: string | null; cwd: string | null };
   review: { round: number | null; verdict: string | null; openFindings: number | null };
   prUrl: string | null;

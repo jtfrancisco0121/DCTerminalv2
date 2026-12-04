@@ -169,6 +169,7 @@ fn run_view() -> crate::run::status::RunView {
         note: Some("n".into()),
         stories_done: Some(1),
         stories_total: Some(2),
+        depends_on: vec!["PR0".into()],
         check: CheckView {
             command: Some("npm test".into()),
             result: Some("pass".into()),
