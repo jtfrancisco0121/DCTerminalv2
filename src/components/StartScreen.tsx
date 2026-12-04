@@ -209,22 +209,25 @@ export function StartScreen({ windowId, initialFolder, onStarted, onPlainTab, on
   }, []);
 
   useEffect(() => {
-    setUnticked(new Set());
-  }, [folder, found]);
-
-  useEffect(() => {
     runOverview().then(setOverview, (err: unknown) => setError(errorText(err)));
   }, []);
 
+  // The ticks reset in the same update as the repos they belong to: an effect
+  // run after the tick boxes appear would undo a tick changed in between.
+  const showRepos = (next: FolderRepos | null) => {
+    setFound(next);
+    setUnticked(new Set());
+  };
+
   useEffect(() => {
-    setFound(null);
+    showRepos(null);
     const trimmed = folder.trim();
     if (!trimmed) return;
     let current = true;
     const timer = window.setTimeout(() => {
       detectFolderRepos(trimmed).then(
-        (next) => current && setFound(next),
-        () => current && setFound({ kind: "none", repos: [] }),
+        (next) => current && showRepos(next),
+        () => current && showRepos({ kind: "none", repos: [] }),
       );
     }, 250);
     return () => {

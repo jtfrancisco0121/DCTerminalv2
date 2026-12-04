@@ -304,6 +304,32 @@ describe("StartScreen repos and implementers", () => {
     expect(startRun.mock.calls[0].slice(8)).toEqual([["api"], 8, null]);
   });
 
+  it("keeps a tick changed the moment the repos appear", async () => {
+    const api = await import("../run/api");
+    const detect = api.detectFolderRepos as unknown as ReturnType<typeof vi.fn>;
+    const startRun = api.startRun as unknown as ReturnType<typeof vi.fn>;
+    startRun.mockReset();
+    startRun.mockResolvedValue({ tab: {}, runDir: "/d/runs/new" });
+    detect.mockResolvedValue(workspace);
+    render(<StartScreen windowId="main" initialFolder="/w" onStarted={() => {}} onPlainTab={() => {}} />);
+    fireEvent.change(screen.getByPlaceholderText(/Describe the feature/), { target: { value: "Do it" } });
+    // Untick web in the same moment the tick boxes reach the page, before React runs that render's effects:
+    // the earliest a test (or a person) can click. A reset left to an effect would re-tick it.
+    await new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        const web = screen.queryByRole("checkbox", { name: "web" });
+        if (!web) return;
+        observer.disconnect();
+        fireEvent.click(web);
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start Eagle-Eye" }));
+    await vi.waitFor(() => expect(startRun).toHaveBeenCalledOnce());
+    expect(startRun.mock.calls[0].slice(8)).toEqual([["api"], null, null]);
+  });
+
   it("sends no implementer override when the field is untouched", async () => {
     const api = await import("../run/api");
     const detect = api.detectFolderRepos as unknown as ReturnType<typeof vi.fn>;

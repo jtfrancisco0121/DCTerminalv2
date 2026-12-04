@@ -437,7 +437,19 @@ pub const POST_BUSY: &str =
 /// An exclusive `flock` on `run-trust/<runId>/post.lock`, held for a whole
 /// post (auto or ticked), so two processes (the dev and the built app)
 /// never post for one run at once. Released when dropped.
-pub struct PostLock(#[allow(dead_code)] std::fs::File);
+pub struct PostLock(std::fs::File);
+
+impl Drop for PostLock {
+    /// Unlocks before the file closes. A process another thread is forking
+    /// right now shares this open file until its `exec` closes it
+    /// (O_CLOEXEC), and a `flock` only lapses when the last copy closes, so
+    /// a plain close could leave the lock looking held for that moment.
+    /// The unlock frees it at once; another process's own open file and lock
+    /// are never touched.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 pub fn lock_posts(data: &Path, run_dir: &Path) -> Result<PostLock, String> {
     let dir = trust_dir(data, run_dir)?;
@@ -533,6 +545,112 @@ pub(crate) mod tests {
         let now = read_posted(&k, &data, &run).unwrap();
         assert!(now.drafts.contains_key("A") && now.drafts.contains_key("B"));
         assert_eq!(store.reload().unwrap(), Some(now));
+    }
+
+    /// A dropped lock is free at once, even while other threads spawn
+    /// processes: a child mid-fork shares our open file (and its `flock`)
+    /// until its `exec` closes it, so release must not wait for that close.
+    #[test]
+    fn post_lock_released_before_second_apply_under_parallel_spawns() {
+        let dir = TempDir::new("trust_lock_spawns");
+        let data = dir.join("data");
+        let run = data.join("runs/r-1");
+        std::fs::create_dir_all(&run).unwrap();
+        write_start(&key(), &data, &run, "personal", &snap()).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = std::process::Command::new("/usr/bin/true").status();
+                    }
+                })
+            })
+            .collect();
+        let mut busy = 0;
+        for _ in 0..200 {
+            // An apply, then the second apply straight after it finished.
+            let ok = (0..2).all(|_| match lock_posts(&data, &run) {
+                Ok(held) => {
+                    drop(held);
+                    true
+                }
+                Err(e) => {
+                    assert_eq!(e, POST_BUSY);
+                    false
+                }
+            });
+            if !ok {
+                busy += 1;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for t in spawners {
+            t.join().unwrap();
+        }
+        assert_eq!(busy, 0, "{busy}/200 second applies saw POST_BUSY");
+    }
+
+    /// Holder side of the test below: takes the lock in its own process,
+    /// says "held", and keeps it until its stdin closes. A no-op when run
+    /// without the env it is given.
+    #[test]
+    fn post_lock_holder_process() {
+        let (Some(data), Some(run)) = (
+            std::env::var_os("DCV2_TEST_LOCK_DATA"),
+            std::env::var_os("DCV2_TEST_LOCK_RUN"),
+        ) else {
+            return;
+        };
+        let held = lock_posts(Path::new(&data), Path::new(&run)).unwrap();
+        // Straight to stdout: libtest's output capture never holds it back.
+        let mut out = std::io::stdout();
+        std::io::Write::write_all(&mut out, b"held\n").unwrap();
+        std::io::Write::flush(&mut out).unwrap();
+        let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut Vec::new());
+        drop(held);
+    }
+
+    /// Another window or app (a second process) holding the lock still
+    /// gets every post here refused, and our refused tries never free it.
+    #[test]
+    fn post_lock_busy_still_refused_across_windows() {
+        use std::io::BufRead;
+        let dir = TempDir::new("trust_lock_windows");
+        let data = dir.join("data");
+        let run = data.join("runs/r-1");
+        std::fs::create_dir_all(&run).unwrap();
+        write_start(&key(), &data, &run, "personal", &snap()).unwrap();
+        let mut holder = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "clickup::trust::tests::post_lock_holder_process",
+                "--test-threads=1",
+            ])
+            .env("DCV2_TEST_LOCK_DATA", &data)
+            .env("DCV2_TEST_LOCK_RUN", &run)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = std::io::BufReader::new(holder.stdout.take().unwrap());
+        let mut lines = out.lines();
+        assert!(
+            lines
+                .by_ref()
+                .any(|l| l.unwrap().trim_end().ends_with("held")),
+            "the holder process took the lock"
+        );
+        for _ in 0..3 {
+            assert_eq!(lock_posts(&data, &run).err().as_deref(), Some(POST_BUSY));
+        }
+        drop(holder.stdin.take());
+        assert!(holder.wait().unwrap().success());
+        assert!(
+            lock_posts(&data, &run).is_ok(),
+            "free once the holder exits"
+        );
     }
 
     #[test]
