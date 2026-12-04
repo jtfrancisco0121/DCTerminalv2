@@ -59,7 +59,15 @@ pub struct TabHookState {
     pub compacting: bool,
     /// The model a `PostModelSwitch` named (cleared by a new session).
     pub model: Option<String>,
+    /// (agent id, unix ms) of the latest `SubagentStop`s, newest last, at most
+    /// [`MAX_STOPPED_AGENTS`]: a background agent whose completion notice is
+    /// never read (a nested one) is done once its stop came (`swarm::end_stopped`).
+    #[serde(skip)]
+    pub stopped_agents: Vec<(String, u64)>,
 }
+
+/// `SubagentStop`s remembered per tab for [`TabHookState::stopped_agents`].
+pub const MAX_STOPPED_AGENTS: usize = 64;
 
 /// More running tool ids than this is a runaway (lost `Post` events): the
 /// set is cleared instead of growing.
@@ -178,6 +186,18 @@ impl TabHookState {
             "SubagentStop" => {
                 // A stop can come for an agent that never started (internal).
                 self.subagents_running = self.subagents_running.saturating_sub(1);
+                if let Some(id) = event
+                    .get("agent_id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                {
+                    self.stopped_agents.retain(|(known, _)| known != id);
+                    if self.stopped_agents.len() >= MAX_STOPPED_AGENTS {
+                        self.stopped_agents.remove(0);
+                    }
+                    self.stopped_agents
+                        .push((id.chars().take(200).collect(), at_ms));
+                }
             }
             "PermissionRequest" => self.activity = TabActivity::NeedsYou,
             "Notification" => {
@@ -222,6 +242,9 @@ struct Shared {
     /// tab id → the token its launch got.
     tokens: HashMap<String, String>,
     states: HashMap<String, TabHookState>,
+    /// tab id → its recent agent-relevant events (Swarm S2). Kept across a
+    /// relaunch of the tab (its seq keeps increasing); dropped with the tab.
+    rings: HashMap<String, super::swarm::HookRing>,
 }
 
 /// Called with (tab id, session id) when a tab's `SessionStart` reports a
@@ -409,7 +432,31 @@ impl HookServer {
         if let Ok(mut shared) = self.shared.lock() {
             shared.tokens.remove(tab_id);
             shared.states.remove(tab_id);
+            shared.rings.remove(tab_id);
         }
+    }
+
+    /// The tab's kept hook events newer than `since` (`swarm_tab`). The
+    /// copy is made under the lock; nothing else is done while it is held.
+    pub fn events_since(&self, tab_id: &str, since: Option<u64>) -> super::swarm::SwarmFeed {
+        let Ok(shared) = self.shared.lock() else {
+            return super::swarm::SwarmFeed::default();
+        };
+        match shared.rings.get(tab_id) {
+            Some(ring) => ring.since(since),
+            None => super::swarm::SwarmFeed {
+                last_seq: since.unwrap_or(0),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// Whether the tab has a ring (tests: `forget_tab` frees it).
+    #[cfg(test)]
+    pub fn has_ring(&self, tab_id: &str) -> bool {
+        self.shared
+            .lock()
+            .is_ok_and(|s| s.rings.contains_key(tab_id))
     }
 
     pub fn state(&self, tab_id: &str) -> Option<TabHookState> {
@@ -439,9 +486,15 @@ impl HookServer {
             let Ok(event) = serde_json::from_slice::<Value>(body) else {
                 return 400;
             };
+            let at = now_ms();
+            shared
+                .rings
+                .entry(tab.to_string())
+                .or_default()
+                .push(&event, at);
             let state = shared.states.entry(tab.to_string()).or_default();
             let before = state.session_id.clone();
-            state.apply(&event, now_ms());
+            state.apply(&event, at);
             let started = state.last_event.as_deref() == Some("SessionStart");
             if started && state.session_id != before {
                 state.session_id.clone()
@@ -815,6 +868,72 @@ mod tests {
         );
         state.apply(&event("PostToolUse"), 10_000);
         assert_eq!(state.activity_since_ms, Some(10_000));
+    }
+
+    #[test]
+    fn hook_ring_cleared_on_forget_tab() {
+        let server = HookServer::start().expect("listener");
+        let token = server.register_tab("t1");
+        let other = server.register_tab("t2");
+        for name in ["SessionStart", "UserPromptSubmit", "PostToolBatch"] {
+            let body = format!(r#"{{"hook_event_name":"{name}"}}"#);
+            assert_eq!(server.accept("t1", &token, body.as_bytes()), 204);
+        }
+        server.accept("t2", &other, br#"{"hook_event_name":"Stop"}"#);
+        // PostToolBatch is folded into the state but not kept in the ring.
+        let feed = server.events_since("t1", None);
+        assert_eq!(feed.events.len(), 2);
+        assert_eq!(feed.last_seq, 2);
+        // A refused post (wrong token) adds nothing.
+        server.accept("t1", "nope", br#"{"hook_event_name":"Stop"}"#);
+        assert_eq!(server.events_since("t1", None).events.len(), 2);
+        // A relaunch keeps the feed and its seq going.
+        let token = server.register_tab("t1");
+        server.accept("t1", &token, br#"{"hook_event_name":"SessionStart"}"#);
+        assert_eq!(server.events_since("t1", Some(2)).events[0].seq, 3);
+
+        server.forget_tab("t1");
+        assert!(!server.has_ring("t1"));
+        let gone = server.events_since("t1", None);
+        assert!(gone.events.is_empty());
+        assert_eq!(gone.last_seq, 0);
+        // The other tab's ring is untouched.
+        assert!(server.has_ring("t2"));
+        assert_eq!(server.events_since("t2", None).events[0].event, "Stop");
+    }
+
+    #[test]
+    fn subagent_stops_are_remembered_newest_last_and_bounded() {
+        let mut state = TabHookState::default();
+        state.apply(
+            &json!({"hook_event_name": "SubagentStop", "agent_id": "a1"}),
+            1,
+        );
+        state.apply(
+            &json!({"hook_event_name": "SubagentStop", "agent_id": ""}),
+            2,
+        );
+        state.apply(&json!({"hook_event_name": "SubagentStop"}), 3);
+        state.apply(
+            &json!({"hook_event_name": "SubagentStop", "agent_id": "a1"}),
+            4,
+        );
+        assert_eq!(state.stopped_agents, [("a1".to_string(), 4)]);
+        for i in 0..100u64 {
+            let id = format!("b{i}");
+            state.apply(
+                &json!({"hook_event_name": "SubagentStop", "agent_id": id}),
+                i,
+            );
+        }
+        assert_eq!(state.stopped_agents.len(), MAX_STOPPED_AGENTS);
+        assert_eq!(state.stopped_agents.last().unwrap().0, "b99");
+        assert_eq!(state.stopped_agents[0].0, "b36");
+        // Not serialized: the tab bar's shape is unchanged.
+        assert!(serde_json::to_value(&state)
+            .unwrap()
+            .get("stoppedAgents")
+            .is_none());
     }
 
     #[test]
