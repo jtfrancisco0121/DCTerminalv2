@@ -63,6 +63,8 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
   // the first read failed): never asked again; true: read again on each refresh.
   const [hub, setHub] = useState<HubData | null>(null);
   const isHub = useRef<boolean | undefined>(undefined);
+  // One hub read at a time: a read that hangs never piles up more.
+  const hubBusy = useRef(false);
   // Each refresh takes a number; only the newest one started may apply its answer, and none after unmount.
   const refreshes = useRef(0);
   const live = useRef(true);
@@ -82,9 +84,26 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
     const current = () => live.current && call === refreshes.current;
     try {
       const since = lastSeq.current;
-      // A hub read that fails never fails the page: the hub view keeps what it had.
-      const hubRead = isHub.current === false ? Promise.resolve(undefined) : hubTab(tabId).catch(() => undefined);
-      const [observed, delta, hubAnswer] = await Promise.all([observeTab(tabId), swarmTab(tabId, since), hubRead]);
+      // The hub read runs on its own: a slow or failing one never holds back the swarm updates, and a failure keeps
+      // what the hub view had.
+      if (isHub.current !== false && !hubBusy.current) {
+        hubBusy.current = true;
+        hubTab(tabId)
+          .finally(() => {
+            hubBusy.current = false;
+          })
+          .then(
+          (answer) => {
+            if (!live.current) return;
+            isHub.current = answer.hub !== null;
+            setHub(answer.hub);
+          },
+          () => {
+            if (live.current && isHub.current === undefined) isHub.current = false;
+          },
+        );
+      }
+      const [observed, delta] = await Promise.all([observeTab(tabId), swarmTab(tabId, since)]);
       if (!current()) return;
       // A gap (events dropped in between, or a stale cursor): read the whole feed again.
       const gap = delta.gap && since !== undefined;
@@ -92,12 +111,6 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
       if (!current()) return;
       lastSeq.current = feed.lastSeq;
       setSeen(observed);
-      if (hubAnswer) {
-        isHub.current = hubAnswer.hub !== null;
-        setHub(hubAnswer.hub);
-      } else if (isHub.current === undefined) {
-        isHub.current = false;
-      }
       setEvents((kept) => mergeFeed(kept, feed, since === undefined || gap));
       setError(null);
     } catch (err) {

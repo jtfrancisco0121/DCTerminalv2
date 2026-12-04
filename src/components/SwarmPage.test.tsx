@@ -358,4 +358,25 @@ describe("SwarmPage", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("list", { name: "Agents" })).toBeTruthy();
   });
+
+  it("a slow or failing hub read never holds back the swarm updates", async () => {
+    // A hub read that never answers.
+    hubTab.mockReturnValue(new Promise<HubTab>(() => {}));
+    page();
+    await flush();
+    const log = screen.getByRole("list", { name: "Event log" });
+    expect(within(log).getAllByRole("listitem")).toHaveLength(4);
+    swarmTab.mockResolvedValueOnce({ events: [event(5, "critical", "StopFailure")], lastSeq: 5, gap: false });
+    await act(async () => handlers.get("tab-state")?.());
+    expect(within(log).getAllByRole("listitem")).toHaveLength(5);
+    // The hanging read is not asked again on top of itself.
+    expect(hubTab).toHaveBeenCalledTimes(1);
+    // A hub read that fails: the same.
+    cleanup();
+    hubTab.mockReset().mockRejectedValue(new Error("hub unreadable"));
+    page();
+    await flush();
+    expect(within(screen.getByRole("list", { name: "Event log" })).getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

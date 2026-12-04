@@ -86,7 +86,7 @@ export function HubView({ view, subagents, label, activity }: Props) {
                   <Pill tone={severityTone(run.severity)}>{`exit ${run.exit}`}</Pill>
                 </span>
                 <span className="hint">
-                  {run.folder} · {run.model || "model unknown"}
+                  {run.folder ?? "folder unknown"} · {run.model ?? "model unknown"}
                   {run.secs != null ? ` · ${run.secs} s` : ""}
                 </span>
               </li>
@@ -129,7 +129,7 @@ export function HubView({ view, subagents, label, activity }: Props) {
               <Pill tone={severityTone(row.event.severity)}>{row.event.kind || SEVERITY_LABEL[row.event.severity]}</Pill>
               <PolicyText text={row.event.text} policy={view.policy} />
               <span className="hint">
-                {row.event.from} → {row.event.to}
+                {row.event.from ?? "?"} → {row.event.to ?? "?"}
                 {row.event.branch ? ` · ${row.event.repo ?? ""} ${row.event.branch}` : ""}
               </span>
             </li>

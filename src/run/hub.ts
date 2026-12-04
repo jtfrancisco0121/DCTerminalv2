@@ -11,13 +11,14 @@ import type { Severity, SubagentInfo } from "./observe";
 
 export type HubFolder = { folder: string; name: string; agentType: string };
 
+/** Metadata fields are null when the hub's value did not look like what it names (free text never rides along). */
 export type RoleRun = {
-  time: string;
+  time: string | null;
   atMs: number | null;
   role: string;
-  folder: string;
-  provider: string;
-  model: string;
+  folder: string | null;
+  provider: string | null;
+  model: string | null;
   exit: number;
   secs: number | null;
   /** `critical` when the run exited non-zero. */
@@ -38,11 +39,13 @@ export type HubLane = "you" | "writes" | "agents";
 
 export type HubEvent = {
   seq: number;
-  time: string;
+  time: string | null;
   atMs: number | null;
-  from: string;
-  to: string;
-  kind: string;
+  /** `main`, `all` or a hub folder. */
+  from: string | null;
+  to: string | null;
+  /** A known ADE hub kind; null for any other. */
+  kind: string | null;
   severity: Severity;
   lane: HubLane | string;
   /** Null when the capture policy hides it. */
