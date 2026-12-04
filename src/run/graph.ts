@@ -67,14 +67,14 @@ export type GraphLayout = { width: number; height: number; nodes: PlacedNode[]; 
 /** The graph's units (the SVG viewBox). */
 export const GRAPH_SIZE = { width: 600, height: 420 } as const;
 
-export const RING_RADIUS = [0, 120, 180] as const;
+export const RING_RADIUS = [0, 140, 195] as const;
 
 const NODE_SIZE = [64, 36, 26] as const;
 
 /** Each arc's angle span in degrees (0 is right, 90 is down) and its ring. */
 const ARCS: Record<GraphArc, { from: number; to: number; ring: 1 | 2 }> = {
   ring: { from: -90, to: 270, ring: 1 },
-  top: { from: 245, to: 295, ring: 1 },
+  top: { from: 235, to: 305, ring: 1 },
   left: { from: 130, to: 230, ring: 1 },
   right: { from: -50, to: 50, ring: 1 },
   // The role runs: the outer ring, so they keep clear of the left and right arcs.
@@ -84,7 +84,7 @@ const ARCS: Record<GraphArc, { from: number; to: number; ring: 1 | 2 }> = {
 const ARC_ORDER: readonly GraphArc[] = ["ring", "top", "left", "right", "bottom"];
 
 /** The widest step between two neighbours of a partial arc, and between siblings on the outer ring. */
-const ARC_STEP = 26;
+const ARC_STEP = 28;
 const NESTED_STEP = 14;
 
 /** The newest role runs and trail items a hub graph shows (the lanes list them all). */

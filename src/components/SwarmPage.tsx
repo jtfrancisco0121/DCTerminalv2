@@ -230,8 +230,6 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
         </li>
       </ul>
 
-      {hub && <HubView view={hub} subagents={agents} label={label} activity={seen?.hook?.activity ?? null} />}
-
       <div className="swarm-body">
         <div className="swarm-main">
           <SwarmGraph input={graphInput} events={events} selected={chosen ? agentKey(chosen) : null} onSelect={setSelected} />
@@ -337,6 +335,9 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
           )}
         </aside>
       </div>
+
+      {/* The hub's lanes and log: the list view of the hub graph above. */}
+      {hub && <HubView view={hub} subagents={agents} label={label} activity={activity} />}
     </section>
   );
 }
