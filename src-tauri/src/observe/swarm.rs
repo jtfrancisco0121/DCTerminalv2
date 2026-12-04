@@ -42,6 +42,12 @@ pub fn severity(status: &str) -> Severity {
 fn event_status(event: &Value) -> Option<&'static str> {
     let name = event.get("hook_event_name").and_then(Value::as_str)?;
     Some(match name {
+        // An interrupted tool (the person pressed Esc) is their own doing, not a failure.
+        "PostToolUseFailure"
+            if event.get("is_interrupt").and_then(Value::as_bool) == Some(true) =>
+        {
+            "info"
+        }
         "PostToolUseFailure" => "error",
         "StopFailure" => "fail",
         "PermissionRequest" => "blocked",

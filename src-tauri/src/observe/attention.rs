@@ -2362,4 +2362,93 @@ mod tests {
         assert_eq!(state.take_swarm_focus("t1"), Some(7));
         assert_eq!(state.take_swarm_focus("t1"), None);
     }
+
+    /// The real 2.1.326 capture (dcv2-009): SubagentStart, then a main and a sub-agent PostToolUseFailure of a
+    /// failing `cat`, sanitized.
+    fn real_tool_failure() -> Vec<serde_json::Value> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/fixtures/claude-2.1.326/hooks/PostToolUseFailure.real.jsonl");
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// Posts each payload the way `dcv2-hook` does (reduced) and reads the tab as the detector's collect does.
+    fn ingest(payloads: &[serde_json::Value]) -> (crate::observe::hooks::HookServer, TabFacts) {
+        let server = crate::observe::hooks::HookServer::start().expect("listener");
+        let token = server.register_tab("a");
+        for payload in payloads {
+            let body = crate::observe::forward::reduce(payload).to_string();
+            assert_eq!(server.accept("a", &token, body.as_bytes()), 204);
+        }
+        let mut facts = tab("a");
+        facts.criticals = server.criticals("a");
+        (server, facts)
+    }
+
+    #[test]
+    fn real_2_1_326_tool_failure_alerts() {
+        let payloads = real_tool_failure();
+        assert_eq!(payloads.len(), 3);
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        let (_server, a) = ingest(&payloads);
+        let fired = d.diff(observed(vec![a.clone()], vec![]), T + 2_000);
+        assert_eq!(
+            kinds(&fired),
+            [Kind::CriticalFinding, Kind::CriticalFinding]
+        );
+        let texts: Vec<String> = fired.iter().map(Event::text).collect();
+        assert_eq!(
+            texts,
+            [
+                "dcv2: Claude · a: a tool failed",
+                "dcv2: general-purpose: a tool failed",
+            ]
+        );
+        // Never the tool's input or its error, in the words or the in-app payload.
+        for event in &fired {
+            let payload =
+                serde_json::to_string(&crate::observe::notify::AttentionPayload::of(event))
+                    .unwrap();
+            for secret in [
+                "cat /work/toy/nonexistent",
+                "dcv2-livecheck",
+                "No such file",
+                "Exit code",
+                "nonexistent file",
+            ] {
+                assert!(!event.text().contains(secret), "{secret}");
+                assert!(!payload.contains(secret), "{secret}");
+            }
+        }
+        // One alert per failure: reading the same ring again fires nothing.
+        assert!(d.diff(observed(vec![a], vec![]), T + 600_000).is_empty());
+    }
+
+    #[test]
+    fn interrupted_tool_does_not_alert() {
+        let mut payloads = real_tool_failure();
+        for payload in payloads.iter_mut().skip(1) {
+            payload["is_interrupt"] = serde_json::json!(true);
+        }
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        let (server, a) = ingest(&payloads);
+        assert!(a.criticals.is_empty());
+        assert!(d.diff(observed(vec![a], vec![]), T + 2_000).is_empty());
+        // The person pressed Esc: the Swarm log shows it as info, not as a failure.
+        let feed = server.events_since("a", None);
+        let failures: Vec<_> = feed
+            .events
+            .iter()
+            .filter(|e| e.event == "PostToolUseFailure")
+            .collect();
+        assert_eq!(failures.len(), 2);
+        assert!(failures
+            .iter()
+            .all(|e| e.severity == crate::observe::swarm::Severity::Info));
+    }
 }
