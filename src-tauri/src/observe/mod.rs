@@ -331,7 +331,8 @@ impl ObserveState {
 /// The tab's recent agent-relevant hook events newer than `since_seq`
 /// (Swarm S2): the live feed of the Swarm page. Pass the answer's
 /// `lastSeq` back as the next `sinceSeq`; `gap` says events were dropped
-/// in between. An unknown tab (or no listener) answers an empty feed.
+/// in between, or the cursor was stale. An unknown tab (or no listener)
+/// answers an empty feed with `lastSeq` 0.
 #[tauri::command]
 pub fn swarm_tab(
     state: tauri::State<ObserveState>,
@@ -340,10 +341,7 @@ pub fn swarm_tab(
 ) -> swarm::SwarmFeed {
     match &state.hooks {
         Some(hooks) => hooks.events_since(&tab_id, since_seq),
-        None => swarm::SwarmFeed {
-            last_seq: since_seq.unwrap_or(0),
-            ..Default::default()
-        },
+        None => swarm::SwarmFeed::unknown(since_seq),
     }
 }
 

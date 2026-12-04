@@ -93,6 +93,18 @@ pub struct SwarmFeed {
     pub gap: bool,
 }
 
+impl SwarmFeed {
+    /// The answer for a tab with no ring: `lastSeq` 0, and a gap when the
+    /// caller had a cursor (its events are gone).
+    pub fn unknown(since: Option<u64>) -> Self {
+        Self {
+            events: Vec::new(),
+            last_seq: 0,
+            gap: since.unwrap_or(0) > 0,
+        }
+    }
+}
+
 /// One tab's ring.
 #[derive(Debug, Default)]
 pub struct HookRing {
@@ -129,14 +141,19 @@ impl HookRing {
     }
 
     /// The kept events newer than `since` (all of them for None).
+    /// A cursor past the newest seq is stale (the tab's ring is new, or the
+    /// cursor is from an earlier app run): every kept event comes back, with
+    /// `gap` set and the real `lastSeq`.
     pub fn since(&self, since: Option<u64>) -> SwarmFeed {
-        let after = since.unwrap_or(0);
+        let newest = self.next_seq;
+        let stale = since.is_some_and(|s| s > newest);
+        let after = if stale { 0 } else { since.unwrap_or(0) };
         // Seqs are in order: skip to the first newer one.
         let start = self.events.partition_point(|e| e.seq <= after);
         SwarmFeed {
             events: self.events.range(start..).cloned().collect(),
-            last_seq: self.events.back().map_or(after, |e| e.seq.max(after)),
-            gap: after < self.dropped_through,
+            last_seq: newest,
+            gap: stale || after < self.dropped_through,
         }
     }
 
@@ -282,14 +299,35 @@ mod tests {
         let names: Vec<&str> = delta.events.iter().map(|e| e.event.as_str()).collect();
         assert_eq!(names, ["SubagentStop", "Stop"]);
         assert_eq!(delta.last_seq, 5);
-        // A cursor from the future (another app run) gets nothing, not a panic.
-        assert!(ring.since(Some(99)).events.is_empty());
-        // An empty ring answers with the caller's cursor.
+    }
+
+    /// A cursor past the ring's newest seq (a forgotten tab's new ring, or an
+    /// earlier app run) is stale: never a silent empty answer.
+    #[test]
+    fn swarm_tab_stale_cursor_reports_a_gap() {
+        let mut ring = HookRing::default();
+        for name in ["SessionStart", "UserPromptSubmit"] {
+            ring.push(&json!({"hook_event_name": name}), 1);
+        }
+        let stale = ring.since(Some(99));
+        assert!(stale.gap);
+        // Everything kept comes back, with the real cursor to resume from.
+        assert_eq!(stale.events.len(), 2);
+        assert_eq!(stale.last_seq, 2);
+        // The cursor it gave is current again.
+        let next = ring.since(Some(stale.last_seq));
+        assert!(!next.gap && next.events.is_empty());
+        // An empty ring with a cursor: gap, cursor reset to 0.
         let empty = HookRing::default().since(Some(7));
         assert_eq!(
             (empty.events.len(), empty.last_seq, empty.gap),
-            (0, 7, false)
+            (0, 0, true)
         );
+        // An empty ring read from the start: no gap.
+        let fresh = HookRing::default().since(None);
+        assert_eq!((fresh.last_seq, fresh.gap), (0, false));
+        let fresh = HookRing::default().since(Some(0));
+        assert_eq!((fresh.last_seq, fresh.gap), (0, false));
     }
 
     #[test]

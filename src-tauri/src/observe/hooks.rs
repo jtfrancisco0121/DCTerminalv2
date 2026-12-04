@@ -439,15 +439,12 @@ impl HookServer {
     /// The tab's kept hook events newer than `since` (`swarm_tab`). The
     /// copy is made under the lock; nothing else is done while it is held.
     pub fn events_since(&self, tab_id: &str, since: Option<u64>) -> super::swarm::SwarmFeed {
-        let Ok(shared) = self.shared.lock() else {
-            return super::swarm::SwarmFeed::default();
-        };
+        // A poisoned lock still holds whole rings (a push never panics
+        // half-way): read on, as `windows.rs` does.
+        let shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
         match shared.rings.get(tab_id) {
             Some(ring) => ring.since(since),
-            None => super::swarm::SwarmFeed {
-                last_seq: since.unwrap_or(0),
-                ..Default::default()
-            },
+            None => super::swarm::SwarmFeed::unknown(since),
         }
     }
 
@@ -900,6 +897,46 @@ mod tests {
         // The other tab's ring is untouched.
         assert!(server.has_ring("t2"));
         assert_eq!(server.events_since("t2", None).events[0].event, "Stop");
+    }
+
+    #[test]
+    fn events_since_unknown_tab_resets_the_cursor() {
+        let server = HookServer::start().expect("listener");
+        let unknown = server.events_since("nope", Some(42));
+        assert_eq!((unknown.last_seq, unknown.gap), (0, true));
+        assert!(unknown.events.is_empty());
+        let unknown = server.events_since("nope", None);
+        assert_eq!((unknown.last_seq, unknown.gap), (0, false));
+        // A forgotten tab's id comes back with a new ring: the old cursor is stale.
+        let token = server.register_tab("t1");
+        for _ in 0..3 {
+            server.accept("t1", &token, br#"{"hook_event_name":"Stop"}"#);
+        }
+        let old = server.events_since("t1", None).last_seq;
+        server.forget_tab("t1");
+        let token = server.register_tab("t1");
+        server.accept("t1", &token, br#"{"hook_event_name":"SessionStart"}"#);
+        let feed = server.events_since("t1", Some(old));
+        assert!(feed.gap);
+        assert_eq!(feed.last_seq, 1);
+        assert_eq!(feed.events[0].event, "SessionStart");
+    }
+
+    #[test]
+    fn events_since_survives_a_poisoned_lock() {
+        let server = HookServer::start().expect("listener");
+        let token = server.register_tab("t1");
+        server.accept("t1", &token, br#"{"hook_event_name":"SessionStart"}"#);
+        let shared = server.shared.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = shared.lock().unwrap();
+            panic!("poison the hook server's lock");
+        })
+        .join();
+        assert!(server.shared.is_poisoned());
+        let feed = server.events_since("t1", None);
+        assert_eq!(feed.events.len(), 1);
+        assert_eq!((feed.last_seq, feed.gap), (1, false));
     }
 
     #[test]

@@ -122,7 +122,7 @@ export type HookEvent = {
   severity: Severity;
 };
 
-/** `swarm_tab`: the events after `sinceSeq`; pass `lastSeq` back next time. `gap`: some were dropped in between. */
+/** `swarm_tab`: the events after `sinceSeq`; pass `lastSeq` back next time. `gap`: some were dropped in between, or `sinceSeq` was stale (then every kept event comes back). An unknown tab answers `lastSeq` 0. */
 export type SwarmFeed = { events: HookEvent[]; lastSeq: number; gap: boolean };
 
 export const observeTab = (tabId: string) => invoke<TabObservation>("observe_tab", { tabId });
