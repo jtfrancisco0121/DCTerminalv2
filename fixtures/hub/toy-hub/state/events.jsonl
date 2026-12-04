@@ -1,0 +1,7 @@
+{"time":"2026-01-15T09:00:00Z","from":"main","to":"projects/alpha","kind":"note","text":"Please start the widget story."}
+{"time":"2026-01-15T09:30:00Z","from":"projects/alpha","to":"main","kind":"pushed","text":"Pushed the widget branch.","repo":"widgets","branch":"toy/widget"}
+{"time":"2026-01-15T10:00:00Z","from":"projects/beta","to":"main","kind":"idle","text":"Gadget review done."}
+{"time":"2026-01-15T10:30:00Z","from":"ops/gamma","to":"main","kind":"quiet","text":"Missed a check-in."}
+{"time":"2026-01-15T11:00:00Z","from":"projects/beta","to":"main","kind":"sparkle","text":"A kind this reader does not know."}
+not json at all
+{"time":"2026-01-15T11:30:00Z","from":"projects/alpha","to":"main","kind":"ended","text":"Session ended."}
