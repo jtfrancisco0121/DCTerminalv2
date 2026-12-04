@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { setNotifySettings, type NotifySettings } from "../bridge";
 import { flightContent, flightSession } from "../flight/api";
-import type { CapturePolicy, FlightEvent, TraceTarget } from "../flight/types";
+import { ORCHESTRATION, type AgentNode, type CapturePolicy, type FlightEvent, type TraceTarget } from "../flight/types";
 import { TAB_STATE_EVENT, usePushRefresh } from "../run/events";
-import { hubGraph, tabGraph } from "../run/graph";
+import { readRun, type PrView } from "../run/api";
+import { agentModel, agentPrs } from "../run/eagle";
+import { hubGraph, runGraph, tabGraph } from "../run/graph";
 import { hubTab, type HubView as HubData } from "../run/hub";
 import { costText, observeTab, swarmTab, tokensText, type HookEvent, type Severity, type TabObservation } from "../run/observe";
 import {
@@ -39,8 +41,38 @@ type Props = {
   onNotifySaved?: (notify: NotifySettings) => void;
   /** An alert was followed: highlight this event (its seq) and select its agent. */
   focusSeq?: number | null;
+  /** A run tab: open the Session Inspector (Trace) on this agent id. */
+  onOpenTrace?: (agentId: string) => void;
   onClose: () => void;
 };
+
+/** The run's own events kept for the handoff edges (the newest). */
+const KEPT_ORCHESTRATION = 500;
+
+/** The least time between two reads of a run's folder and its orchestration lane. */
+const RUN_READ_MS = 5000;
+
+/** A run tab's work orders and orchestration lane, from the existing readers (`read_run`, the run trace). */
+type RunData = { prs: PrView[]; tree: AgentNode[]; orchestration: FlightEvent[]; policy: CapturePolicy | null };
+
+/** The run's orchestration lane (newest last) and its agent tree, through the run trace. */
+async function readOrchestration(runDir: string): Promise<Omit<RunData, "prs">> {
+  let cursor: string | undefined;
+  let tree: AgentNode[] = [];
+  let policy: CapturePolicy | null = null;
+  const events: FlightEvent[] = [];
+  for (let i = 0; i < MAX_PAGES; i++) {
+    const view = await flightSession({ runDir, agent: ORCHESTRATION, pageSize: 1000, ...(cursor ? { cursor } : {}) });
+    if (i === 0) {
+      tree = view.agents;
+      policy = view.policy;
+    }
+    events.push(...view.page.events.filter((e) => e.agent.id === ORCHESTRATION));
+    if (!view.page.nextCursor) break;
+    cursor = view.page.nextCursor;
+  }
+  return { tree, policy, orchestration: events.slice(-KEPT_ORCHESTRATION) };
+}
 
 /** The opt-in attention kind of critical Swarm events (attention.rs `Kind::CriticalFinding`). */
 const ALERT_KIND = "critical-finding";
@@ -61,7 +93,7 @@ const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-dig
  * graph puts its folder agents, role runs and trail round the main session), the agent cards as the list view, the
  * event log with severity filters, and a side card for the selected agent whose last message follows the capture policy.
  */
-export function SwarmPage({ tabId, label, runDir, configDir, notify = null, onNotifySaved, focusSeq = null, onClose }: Props) {
+export function SwarmPage({ tabId, label, runDir, configDir, notify = null, onNotifySaved, focusSeq = null, onOpenTrace, onClose }: Props) {
   const [seen, setSeen] = useState<TabObservation | null>(null);
   const [events, setEvents] = useState<HookEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -77,6 +109,10 @@ export function SwarmPage({ tabId, label, runDir, configDir, notify = null, onNo
   const isHub = useRef<boolean | undefined>(undefined);
   // One hub read at a time: a read that hangs never piles up more.
   const hubBusy = useRef(false);
+  // A run tab's work orders and orchestration lane (dcv2-007); one read at a time, at most every RUN_READ_MS.
+  const [run, setRun] = useState<RunData | null>(null);
+  const runBusy = useRef(false);
+  const runReadAt = useRef(-Infinity);
   // Each refresh takes a number; only the newest one started may apply its answer, and none after unmount.
   const refreshes = useRef(0);
   const live = useRef(true);
@@ -115,6 +151,19 @@ export function SwarmPage({ tabId, label, runDir, configDir, notify = null, onNo
           },
         );
       }
+      // A run tab's folder and lane, on their own as well: a failed read keeps what the page had.
+      if (runDir && !runBusy.current && Date.now() - runReadAt.current >= RUN_READ_MS) {
+        runBusy.current = true;
+        runReadAt.current = Date.now();
+        Promise.all([readRun(runDir), readOrchestration(runDir)])
+          .then(
+            ([view, lane]) => live.current && setRun({ prs: view.prs, ...lane }),
+            (err: unknown) => reportError("Swarm run", err, { once: `swarm-run-${runDir}` }),
+          )
+          .finally(() => {
+            runBusy.current = false;
+          });
+      }
       const [observed, delta] = await Promise.all([observeTab(tabId), swarmTab(tabId, since)]);
       if (!current()) return;
       // A gap (events dropped in between, or a stale cursor): read the whole feed again.
@@ -130,7 +179,7 @@ export function SwarmPage({ tabId, label, runDir, configDir, notify = null, onNo
       setError(String(err));
       reportError("Swarm", err, { once: `swarm-${tabId}` });
     }
-  }, [tabId]);
+  }, [tabId, runDir]);
   usePushRefresh(TAB_STATE_EVENT, refresh, { fastMs: 3000 });
 
   const agents = seen?.subagents ?? [];
@@ -184,10 +233,19 @@ export function SwarmPage({ tabId, label, runDir, configDir, notify = null, onNo
   }, [chosenId, targetKey]);
 
   const activity = seen?.hook?.activity ?? null;
+  const prOfAgent = useMemo(() => agentPrs(run?.tree ?? []), [run]);
   const graphInput = useMemo(
-    () => (hub ? hubGraph(hub, agents, label, activity) : tabGraph(label, activity, agents)),
-    [hub, agents, label, activity],
+    () =>
+      hub
+        ? hubGraph(hub, agents, label, activity)
+        : runDir
+          ? runGraph(label, activity, agents, prOfAgent, run?.orchestration ?? [])
+          : tabGraph(label, activity, agents),
+    [hub, agents, label, activity, runDir, prOfAgent, run],
   );
+  // A run's order titles are the plan's words: shown only when the capture policy lets text be read.
+  const titlesShown = run?.policy != null && lastMessageMode(run.policy) !== "hidden";
+  const chosenModel = chosen ? (runDir ? agentModel(chosen) : chosen.model ? { model: chosen.model, source: "transcript" as const } : null) : null;
 
   // The graph's "+N more" node: the list (the hub's lanes on a hub tab, else the agent cards) has every agent.
   const showList = () => {
@@ -292,6 +350,37 @@ export function SwarmPage({ tabId, label, runDir, configDir, notify = null, onNo
       <div className="swarm-body">
         <div className="swarm-main">
           <SwarmGraph input={graphInput} events={events} selected={chosen ? agentKey(chosen) : null} onSelect={setSelected} onMore={showList} />
+          {runDir && run && (
+            <>
+              <h3>Work orders</h3>
+              {run.prs.length === 0 ? (
+                <p className="hint">No work order yet: the plan is not approved.</p>
+              ) : (
+                <table className="eval-table swarm-orders" aria-label="Work orders">
+                  <thead>
+                    <tr>
+                      <th scope="col">PR</th>
+                      <th scope="col">Title</th>
+                      <th scope="col">State</th>
+                      <th scope="col">Depends on</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {run.prs.map((order) => (
+                      <tr key={order.id}>
+                        <th scope="row" className="num">
+                          {order.id}
+                        </th>
+                        <td>{titlesShown ? (order.title ?? "—") : run.policy === null ? "—" : "Hidden by the capture policy"}</td>
+                        <td>{order.state ?? "—"}</td>
+                        <td className="num">{order.dependsOn && order.dependsOn.length > 0 ? order.dependsOn.join(", ") : "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </>
+          )}
           <h3>Agents</h3>
           {seen !== null && agents.length === 0 && <p className="hint">No sub-agent has started in this tab.</p>}
           <ul className="run-cards swarm-cards" aria-label="Agents">
@@ -373,7 +462,7 @@ export function SwarmPage({ tabId, label, runDir, configDir, notify = null, onNo
                 <dt>Status</dt>
                 <dd>{chosen.status}</dd>
                 <dt>Model</dt>
-                <dd>{chosen.model ?? "unknown"}</dd>
+                <dd>{chosenModel ? `${chosenModel.model}${chosenModel.source === "role" ? " (role default)" : ""}` : "unknown"}</dd>
                 <dt>Tokens</dt>
                 <dd className="num">{tokensText(chosen.totalTokens ?? 0)}</dd>
                 <dt>Cost</dt>
@@ -393,6 +482,11 @@ export function SwarmPage({ tabId, label, runDir, configDir, notify = null, onNo
                 <dt>Spawned by</dt>
                 <dd>{chosen.parent ?? "main session"}</dd>
               </dl>
+              {runDir && onOpenTrace && chosen.agentId && (
+                <button type="button" className="secondary-button" onClick={() => onOpenTrace(chosen.agentId!)}>
+                  Open in Trace
+                </button>
+              )}
               <h4>Last message</h4>
               <LastMessageView last={last} />
             </>

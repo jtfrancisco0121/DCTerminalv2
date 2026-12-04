@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { tabGraph, type GraphInput } from "../run/graph";
+import type { FlightEvent } from "../flight/types";
+import { runGraph, tabGraph, type GraphInput } from "../run/graph";
 import type { HookEvent, SubagentInfo } from "../run/observe";
 import { HANDOFF_MS, SwarmGraph } from "./SwarmGraph";
 
@@ -209,6 +210,40 @@ describe("SwarmGraph", () => {
     fireEvent.click(node(/^Main session/));
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(node(/^Main session/).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("SwarmGraph.role_labels_and_frontmatter_model_fallback", () => {
+    const run = runGraph(
+      "Eagle-Eye",
+      "working",
+      [
+        agent({ description: "Build the login page" }),
+        agent({ agentId: "a2", toolUseId: "t2", agentType: "dcv2:pr-reviewer", status: "completed", model: "claude-opus-5-5" }),
+        agent({ agentId: "a3", toolUseId: "t3", agentType: "Explore", status: "running", parent: "a1" }),
+      ],
+      new Map([["a1", "PR2"]]),
+    );
+    const { container } = graph({ input: run });
+    // Eagle-Eye role names (and the PR), never the task.
+    const implementer = node(/^Agent Implementer PR2, Working/);
+    expect(implementer.title).toBe("Agent Implementer PR2 · sonnet (role default)");
+    expect(node(/^Agent PR reviewer, Passed/).title).toBe("Agent PR reviewer · claude-opus-5-5");
+    // A non-plugin agent has no role default.
+    expect(node(/^Agent Explore, Working/).title).toBe("Agent Explore");
+    expect(container.textContent).not.toContain("login page");
+  });
+
+  it("draws a run's handoff edges with their severity", () => {
+    const at = "2026-11-05T10:00:00.000Z";
+    const check = { agent: { id: "orchestration" }, kind: "check.end", status: "fail", name: null, at, attrs: { pr: "PR2" } } as unknown as FlightEvent;
+    const run = runGraph("Eagle-Eye", "working", [agent({})], new Map([["a1", "PR2"]]), [check]);
+    const { container } = graph({ input: run });
+    const edge = container.querySelector('[data-edge="h:a1>main"]')!;
+    expect(edge.getAttribute("class")).toContain("swarm-edge--handoff");
+    expect(edge.getAttribute("class")).toContain("swarm-edge--critical");
+    // A plain tab's graph has no handoff edges.
+    const plain = graph();
+    expect(plain.container.querySelector(".swarm-edge--handoff")).toBeNull();
   });
 
   it("shows the legend", () => {

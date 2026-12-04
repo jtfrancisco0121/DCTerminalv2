@@ -3476,6 +3476,29 @@ body,
   stroke-dasharray: 4 4;
 }
 
+/* A run's handoff (dcv2-007): an orchestration event between two role nodes, in its severity's colour. */
+.swarm-edge--handoff {
+  stroke-width: 2;
+  stroke-dasharray: 2 3;
+}
+
+.swarm-edge--info {
+  stroke: var(--fg-muted);
+}
+
+.swarm-edge--passed {
+  stroke: var(--success);
+}
+
+.swarm-edge--warning {
+  stroke: var(--warning);
+}
+
+.swarm-edge--critical {
+  stroke: var(--danger);
+  stroke-dasharray: none;
+}
+
 .swarm-edge-flow {
   stroke: var(--accent);
   stroke-width: 2;

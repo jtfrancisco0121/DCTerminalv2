@@ -1057,6 +1057,7 @@ function App() {
               notify={settings?.notify ?? null}
               onNotifySaved={(notify) => setSettings((view) => (view ? { ...view, notify } : view))}
               focusSeq={swarmFocusSeq}
+              onOpenTrace={swarmTabSummary.runDir ? (agent) => openTrace({ runDir: swarmTabSummary.runDir! }, agent) : undefined}
               onClose={() => setPage(null)}
             />
           </ErrorBoundary>
