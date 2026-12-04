@@ -39,6 +39,7 @@ import { RunPanel } from "./components/RunPanel";
 import { TracePanel } from "./components/TracePanel";
 import { ComparePage } from "./components/ComparePage";
 import { SwarmPage } from "./components/SwarmPage";
+import { openSwarmWindow, SWARM_POP_IN_EVENT, swarmWindowOpen } from "./swarmWindow";
 import { EvalDialog } from "./components/EvalDialog";
 import { EvalResults } from "./components/EvalResults";
 import { TraceSearch, type SearchState } from "./components/TraceSearch";
@@ -322,8 +323,29 @@ function App() {
   const swarmFocusRef = useRef<(focus: SwarmFocus) => void>(() => {});
   swarmFocusRef.current = (focus) => {
     if (!state?.tabs.some((tab) => tab.id === focus.tabId)) return;
-    openSwarm(focus.tabId);
-    setSwarmFocusSeq(focus.seq);
+    // dcv2-013: a popped-out tab's Swarm window takes the alert (it highlights the event itself).
+    void swarmWindowOpen(focus.tabId).then((popped) => {
+      if (popped) {
+        openSwarmWindow(focus.tabId).catch((err: unknown) => fail("Swarm window", err));
+        return;
+      }
+      openSwarm(focus.tabId);
+      setSwarmFocusSeq(focus.seq);
+    });
+  };
+  // dcv2-013: the tab's Swarm page in a window of its own; this window goes back to the terminal.
+  const popOutSwarm = (tabId: string) => {
+    openSwarmWindow(tabId).then(
+      () => setPage((open) => (open === "swarm" ? null : open)),
+      (err: unknown) => fail("Swarm window", err),
+    );
+  };
+  // dcv2-013: "Pop in" in a Swarm window of this window's tab: show its page here.
+  const swarmPopInRef = useRef<(tabId: string) => void>(() => {});
+  swarmPopInRef.current = (tabId) => {
+    if (!state?.tabs.some((tab) => tab.id === tabId)) return;
+    if (state.activeTabId !== tabId) select(tabId);
+    openSwarm(tabId);
   };
   useEffect(() => {
     let disposed = false;
@@ -731,6 +753,7 @@ function App() {
       keep(win.listen<string>("tabs-changed", () => void reloadRef.current()));
       // A trace link arrived: pull it (the event carries nothing).
       keep(win.listen("run-link", () => void pullRunLinkRef.current()));
+      keep(win.listen<string>(SWARM_POP_IN_EVENT, (event) => swarmPopInRef.current(event.payload)));
       keep(
         win.listen<string>("menu", (event) => {
           if (event.payload === "import-dev") {
@@ -1058,6 +1081,7 @@ function App() {
               onNotifySaved={(notify) => setSettings((view) => (view ? { ...view, notify } : view))}
               focusSeq={swarmFocusSeq}
               onOpenTrace={swarmTabSummary.runDir ? (agent) => openTrace({ runDir: swarmTabSummary.runDir! }, agent) : undefined}
+              onPopOut={() => popOutSwarm(swarmTabSummary.id)}
               onClose={() => setPage(null)}
             />
           </ErrorBoundary>
