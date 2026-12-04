@@ -180,6 +180,17 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
     [hub, agents, label, activity],
   );
 
+  // The graph's "+N more" node: the list (the hub's lanes on a hub tab, else the agent cards) has every agent.
+  const showList = () => {
+    const list = pageRef.current?.querySelector<HTMLElement>(hub ? ".swarm-hub" : ".swarm-cards");
+    list?.scrollIntoView?.({ block: "start" });
+    if (!list) return;
+    // The first agent card; on a hub, the hub's section itself (its lanes hold no buttons).
+    const target = hub ? list : (list.querySelector<HTMLElement>("button") ?? list);
+    if (!target.hasAttribute("tabindex") && target.tagName !== "BUTTON") target.setAttribute("tabindex", "-1");
+    target.focus();
+  };
+
   const kpis = swarmKpis(seen, events);
   const now = Date.now();
   const shown = filter ? events.filter((e) => e.severity === filter) : events;
@@ -232,7 +243,7 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
 
       <div className="swarm-body">
         <div className="swarm-main">
-          <SwarmGraph input={graphInput} events={events} selected={chosen ? agentKey(chosen) : null} onSelect={setSelected} />
+          <SwarmGraph input={graphInput} events={events} selected={chosen ? agentKey(chosen) : null} onSelect={setSelected} onMore={showList} />
           <h3>Agents</h3>
           {seen !== null && agents.length === 0 && <p className="hint">No sub-agent has started in this tab.</p>}
           <ul className="run-cards swarm-cards" aria-label="Agents">

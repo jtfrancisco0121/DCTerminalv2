@@ -338,6 +338,15 @@ describe("SwarmPage", () => {
     expect(reviewer.getAttribute("aria-pressed")).toBe("false");
   });
 
+  it("the graph's '+N more' node takes the keyboard to the agent list", async () => {
+    observeTab.mockResolvedValue(seen(Array.from({ length: 40 }, (_, i) => agent({ agentId: `x${i}`, toolUseId: `tx${i}`, status: "completed" }))));
+    page();
+    await flush();
+    fireEvent.click(within(screen.getByRole("group", { name: "Agent graph" })).getByRole("button", { name: /^Show \d+ more agents/ }));
+    const cards = screen.getByRole("list", { name: "Agents" });
+    expect(cards.contains(document.activeElement)).toBe(true);
+  });
+
   it("a hub tab's graph puts the folder agents, role runs and trail round the main session", async () => {
     const hub: HubView = {
       name: "toy-hub",
