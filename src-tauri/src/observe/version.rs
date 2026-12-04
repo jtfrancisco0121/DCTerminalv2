@@ -9,7 +9,7 @@ use std::time::Duration;
 /// Oldest Claude Code the app supports.
 pub const CLAUDE_MIN: (u32, u32, u32) = (2, 1, 287);
 /// Newest Claude Code the app (and its fixtures) were tested on.
-pub const CLAUDE_MAX_TESTED: (u32, u32, u32) = (2, 1, 287);
+pub const CLAUDE_MAX_TESTED: (u32, u32, u32) = (2, 1, 326);
 
 pub fn version_text(v: (u32, u32, u32)) -> String {
     format!("{}.{}.{}", v.0, v.1, v.2)
@@ -315,6 +315,34 @@ mod tests {
         assert!(!evaluate_stream(&unfinished).ok);
         assert!(!evaluate_stream("").ok);
         assert!(selftest_args(Path::new("/p")).contains(&"--no-session-persistence".to_string()));
+    }
+
+    /// dcv2-001: the app's own self-test command, recorded on 2.1.326 (the
+    /// sub-agent now ends with a SubagentHandback call).
+    #[test]
+    fn self_test_passes_on_2_1_326() {
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/fixtures/claude-2.1.326/selftest-stream.jsonl"),
+        )
+        .unwrap();
+        let result = evaluate_stream(&text);
+        assert!(result.ok, "{result:?}");
+        assert!(result.plugin_loaded && result.agent_spawned && result.agent_completed);
+        assert_eq!(result.version.as_deref(), Some("2.1.326"));
+        assert_eq!(range_state(result.version.as_deref()), "ok");
+        let unfinished = text.replace(SELFTEST_DONE, "nope");
+        assert!(!evaluate_stream(&unfinished).ok);
+    }
+
+    #[test]
+    fn max_tested_is_2_1_326() {
+        assert_eq!(version_text(CLAUDE_MAX_TESTED), "2.1.326");
+        assert_eq!(CLAUDE_MIN, (2, 1, 287), "the oldest supported stays");
+        assert_eq!(range_state(Some("2.1.326 (Claude Code)")), "ok");
+        assert_eq!(range_state(Some("2.1.300 (Claude Code)")), "ok");
+        assert_eq!(range_state(Some("2.1.327 (Claude Code)")), "above");
+        assert_eq!(range_state(Some("2.2.0")), "above");
     }
 
     #[test]
