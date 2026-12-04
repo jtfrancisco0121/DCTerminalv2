@@ -53,6 +53,13 @@ function nodeName(node: PlacedNode): string {
   return `${node.kind ?? "Agent"} ${node.label}, ${GRAPH_STATUS_LABEL[node.status]}`;
 }
 
+/** A node's tooltip: what it is and its name, then its model ("(role default)" when from the role's frontmatter). */
+function nodeTitle(node: PlacedNode): string {
+  const base = `${node.kind ?? "Agent"} ${node.label}`;
+  if (!node.model) return base;
+  return `${base} · ${node.model}${node.modelSource === "role" ? " (role default)" : ""}`;
+}
+
 const pct = (n: number, of: number) => `${Math.round((n / of) * 100_000) / 1000}%`;
 
 /**
@@ -132,12 +139,13 @@ export function SwarmGraph({ input, events, selected, onSelect, onMore }: Props)
       <div className="swarm-graph-canvas" style={{ aspectRatio: `${layout.width} / ${layout.height}` }}>
         <svg className="swarm-graph-edges" viewBox={`0 0 ${layout.width} ${layout.height}`} aria-hidden="true" focusable="false">
           {layout.edges.map((edge) => {
-            const flow = !reduced && flowing.has(edge.to);
+            const flow = !edge.severity && !reduced && flowing.has(edge.to);
+            const kind = edge.severity ? ` swarm-edge--handoff swarm-edge--${edge.severity}` : run.has(edge.to) ? " swarm-edge--run" : "";
             return (
               <line
                 key={edge.id}
                 data-edge={edge.id}
-                className={`swarm-edge${run.has(edge.to) ? " swarm-edge--run" : ""}${flow ? " swarm-edge-flow" : ""}`}
+                className={`swarm-edge${kind}${flow ? " swarm-edge-flow" : ""}`}
                 x1={edge.x1}
                 y1={edge.y1}
                 x2={edge.x2}
@@ -163,7 +171,7 @@ export function SwarmGraph({ input, events, selected, onSelect, onMore }: Props)
               aria-label={nodeName(node)}
               aria-pressed={key !== null ? selected === key : undefined}
               aria-disabled={key === null && !isMore ? true : undefined}
-              title={isMore ? nodeName(node) : `${node.kind ?? "Agent"} ${node.label}`}
+              title={isMore ? nodeName(node) : nodeTitle(node)}
               onClick={() => {
                 if (key !== null) onSelect(key);
                 else if (isMore) onMore?.();

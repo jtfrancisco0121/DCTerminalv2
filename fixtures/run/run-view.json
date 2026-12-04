@@ -44,6 +44,7 @@
       "ciError": null,
       "comments": [],
       "currentHead": null,
+      "dependsOn": [],
       "draft": null,
       "gate": {
         "gate": "PASS",
@@ -105,6 +106,7 @@
       "ciError": null,
       "comments": [],
       "currentHead": null,
+      "dependsOn": [],
       "draft": null,
       "gate": {
         "gate": "WAIVED",
@@ -155,6 +157,7 @@
       "ciError": null,
       "comments": [],
       "currentHead": null,
+      "dependsOn": [],
       "draft": null,
       "gate": {
         "gate": null,
@@ -214,6 +217,7 @@
         }
       ],
       "currentHead": null,
+      "dependsOn": [],
       "draft": false,
       "gate": null,
       "gateStatus": {
@@ -259,6 +263,7 @@
       "ciError": null,
       "comments": [],
       "currentHead": null,
+      "dependsOn": [],
       "draft": null,
       "gate": {
         "gate": "PASS",

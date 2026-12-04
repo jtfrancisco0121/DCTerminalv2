@@ -6,7 +6,9 @@
  */
 
 import { folderLane, type HubView } from "./hub";
-import type { HookEvent, SubagentInfo } from "./observe";
+import type { FlightEvent } from "../flight/types";
+import { agentModel, roleLabel, runHandoffs } from "./eagle";
+import type { HookEvent, Severity, SubagentInfo } from "./observe";
 import { roleOf } from "./swarm";
 
 /** The legend's states, in its order. */
@@ -61,11 +63,18 @@ export type GraphNodeInput = {
   aliases?: readonly string[];
   /** A `more` node: how many nodes it stands for. */
   more?: number;
+  /** The agent's model; `role` when it is its Eagle-Eye role's frontmatter default (no message read yet). */
+  model?: string | null;
+  modelSource?: "transcript" | "role";
 };
+
+/** A handoff between two nodes (dcv2-007, a run's orchestration events): drawn over the tree, never moving a node. */
+export type GraphLink = { from: string; to: string; severity: Severity; kind: string };
 
 export type GraphInput = {
   centre: { id: string; label: string; status: GraphStatus };
   nodes: readonly GraphNodeInput[];
+  links?: readonly GraphLink[];
 };
 
 export type GraphRing = 0 | 1 | 2 | 3 | 4;
@@ -79,7 +88,17 @@ export type PlacedNode = GraphNodeInput & {
   ring: GraphRing;
 };
 
-export type GraphEdge = { id: string; from: string; to: string; x1: number; y1: number; x2: number; y2: number };
+export type GraphEdge = {
+  id: string;
+  from: string;
+  to: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  /** A handoff edge (`GraphInput.links`) and its severity; absent on a tree edge. */
+  severity?: Severity;
+};
 
 export type GraphLayout = { width: number; height: number; nodes: PlacedNode[]; edges: GraphEdge[] };
 
@@ -293,6 +312,16 @@ export function layoutRadial(input: GraphInput): GraphLayout {
       const b = at(node.id);
       return { id: `${from}>${node.id}`, from, to: node.id, x1: a.x, y1: a.y, x2: b.x, y2: b.y };
     });
+  // Handoffs between two nodes in view, sorted by id so the input's order never changes the picture.
+  const handoffs: GraphEdge[] = (input.links ?? [])
+    .filter((link) => link.from !== link.to && placed.has(link.from) && placed.has(link.to))
+    .map((link) => {
+      const a = at(link.from);
+      const b = at(link.to);
+      return { id: `h:${link.from}>${link.to}`, from: link.from, to: link.to, x1: a.x, y1: a.y, x2: b.x, y2: b.y, severity: link.severity };
+    })
+    .sort((x, y) => collator.compare(x.id, y.id));
+  edges.push(...handoffs);
   return { width: GRAPH_SIZE.width, height: GRAPH_SIZE.height, nodes, edges };
 }
 
@@ -345,6 +374,32 @@ export function tabGraph(label: string, activity: string | null, subagents: read
     centre: { id: "main", label, status: sessionStatus(activity) },
     nodes: subagents.map((a) => agentNode(a, "ring", a.parent ?? null)),
   };
+}
+
+/**
+ * A run tab's graph (dcv2-007): the tab's graph with Eagle-Eye role names (and PR ids, from the run trace's agent
+ * PRs) on the nodes, each node's model or its role's frontmatter default, and the run's handoff edges. No task text.
+ */
+export function runGraph(
+  label: string,
+  activity: string | null,
+  subagents: readonly SubagentInfo[],
+  prs: ReadonlyMap<string, string>,
+  orchestration: readonly FlightEvent[] = [],
+): GraphInput {
+  const base = tabGraph(label, activity, subagents);
+  const byKey = new Map(subagents.map((a) => [agentKeyOf(a), a]));
+  const nodes = base.nodes.map((node) => {
+    const a = byKey.get(node.id)!;
+    const model = agentModel(a);
+    return {
+      ...node,
+      label: roleLabel(a.agentType, a.agentId ? (prs.get(a.agentId) ?? null) : null),
+      model: model?.model ?? null,
+      ...(model ? { modelSource: model.source } : {}),
+    };
+  });
+  return { ...base, nodes, links: runHandoffs(orchestration, subagents, prs, { centre: base.centre, nodes }) };
 }
 
 /**

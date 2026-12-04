@@ -2622,6 +2622,12 @@
             "currentHead": {
               "type": "string"
             },
+            "dependsOn": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "draft": {
               "type": "boolean"
             },

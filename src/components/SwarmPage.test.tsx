@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NotifySettings } from "../bridge";
 import type { FlightEvent, SessionView } from "../flight/types";
+import type { PrView, RunView } from "../run/api";
 import type { HubTab, HubView } from "../run/hub";
 import type { HookEvent, SubagentInfo, SwarmFeed, TabObservation } from "../run/observe";
 
@@ -39,6 +40,12 @@ const setNotifySettings = vi.fn<(notify: NotifySettings) => Promise<NotifySettin
 vi.mock("../bridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../bridge")>()),
   setNotifySettings: (notify: NotifySettings) => setNotifySettings(notify),
+}));
+
+const readRun = vi.fn<(runDir: string) => Promise<RunView>>();
+vi.mock("../run/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../run/api")>()),
+  readRun: (runDir: string) => readRun(runDir),
 }));
 
 const { SwarmPage } = await import("./SwarmPage");
@@ -144,6 +151,7 @@ function page(
     notify?: NotifySettings | null;
     onNotifySaved?: (notify: NotifySettings) => void;
     focusSeq?: number | null;
+    onOpenTrace?: (agentId: string) => void;
   } = {},
 ) {
   return render(<SwarmPage tabId="tab-1" label="Claude · hub" configDir="/u/.claude" {...props} onClose={() => {}} />);
@@ -512,5 +520,111 @@ describe("SwarmPage", () => {
     await flush();
     const log = screen.getByRole("list", { name: "Event log" });
     expect(within(log).getAllByRole("listitem").some((row) => row.hasAttribute("aria-current"))).toBe(false);
+  });
+});
+
+const pr = (id: string, title: string, state: string, dependsOn: string[]): PrView =>
+  ({ id, title, state, dependsOn, review: { round: 1, verdict: null, openFindings: null } }) as unknown as PrView;
+
+const RUN = {
+  runId: "r-1",
+  runDir: "/runs/r-1",
+  stage: "building",
+  prs: [pr("PR1", "Add the login form", "reviewed", []), pr("PR2", "Wire the session store", "fixing", ["PR1"]), pr("PR3", "Docs", "pending", ["PR1", "PR2"])],
+} as unknown as RunView;
+
+const orchestration = (kind: string, attrs: Record<string, unknown>, status: string | null = null): FlightEvent =>
+  ({
+    ...llmCall("orchestration", 9),
+    agent: { id: "orchestration", parent: null, kind: "orchestration", type: null, role: null, pr: null },
+    kind,
+    status,
+    attrs,
+  }) as unknown as FlightEvent;
+
+describe("SwarmPage on a run tab", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    handlers.clear();
+    observeTab.mockReset().mockResolvedValue(seen(AGENTS));
+    swarmTab.mockReset().mockResolvedValue({ events: EVENTS, lastSeq: 4, gap: false });
+    hubTab.mockReset().mockResolvedValue({ hub: null });
+    readRun.mockReset().mockResolvedValue(RUN);
+    flightContent.mockReset().mockResolvedValue({ text: "done", redactions: 0, policy: "full" });
+    flightSession.mockReset().mockImplementation(async (request) => {
+      const view = session("full");
+      if ((request as { agent?: string }).agent !== "orchestration") return view;
+      return {
+        ...view,
+        agents: [{ id: "a1", pr: "PR2", children: [] } as unknown as SessionView["agents"][number]],
+        page: { events: [orchestration("check.end", { pr: "PR2", source: "app" }, "fail")], nextCursor: null },
+      };
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("SwarmPage.run_orders_table_shows_depends_on", async () => {
+    page({ runDir: "/runs/r-1" });
+    await flush();
+    await flush();
+    expect(readRun).toHaveBeenCalledWith("/runs/r-1");
+    const table = screen.getByRole("table", { name: "Work orders" });
+    const row = (id: string) => within(table).getByRole("rowheader", { name: id }).closest("tr")!.textContent ?? "";
+    expect(row("PR1")).toContain("Add the login form");
+    expect(row("PR1")).toContain("reviewed");
+    expect(row("PR1")).toContain("—");
+    expect(row("PR2")).toContain("fixing");
+    expect(row("PR2")).toContain("PR1");
+    expect(row("PR3")).toContain("PR1, PR2");
+  });
+
+  it("SwarmPage.run_orders_table_shows_depends_on: titles follow the capture policy", async () => {
+    flightSession.mockImplementation(async () => session("metadata"));
+    page({ runDir: "/runs/r-1" });
+    await flush();
+    await flush();
+    const table = screen.getByRole("table", { name: "Work orders" });
+    expect(table.textContent).not.toContain("Add the login form");
+    expect(table.textContent).toContain("Hidden by the capture policy");
+    expect(table.textContent).toContain("PR1, PR2");
+  });
+
+  it("a plain tab has no orders table and reads no run", async () => {
+    page({ runDir: null });
+    await flush();
+    expect(screen.queryByRole("table", { name: "Work orders" })).toBeNull();
+    expect(readRun).not.toHaveBeenCalled();
+    expect(flightSession.mock.calls.some(([r]) => (r as { agent?: string }).agent === "orchestration")).toBe(false);
+  });
+
+  it("names run nodes by role and draws the run's handoffs", async () => {
+    const { container } = page({ runDir: "/runs/r-1" });
+    await flush();
+    await flush();
+    const graph = screen.getByRole("group", { name: "Agent graph" });
+    expect(within(graph).getByRole("button", { name: /^Agent Implementer PR2, Working/ })).toBeTruthy();
+    expect(container.querySelector('[data-edge="h:a1>main"]')?.getAttribute("class")).toContain("swarm-edge--critical");
+    expect(graph.textContent).not.toContain("Build PR1");
+  });
+
+  it("SwarmPage.open_trace_on_node", async () => {
+    const onOpenTrace = vi.fn();
+    page({ runDir: "/runs/r-1", onOpenTrace });
+    await flush();
+    await flush();
+    const graph = screen.getByRole("group", { name: "Agent graph" });
+    fireEvent.click(within(graph).getByRole("button", { name: /^Agent PR reviewer, Passed/ }));
+    const side = screen.getByRole("region", { name: "Selected agent" });
+    fireEvent.click(within(side).getByRole("button", { name: "Open in Trace" }));
+    expect(onOpenTrace).toHaveBeenCalledWith("a2");
+  });
+
+  it("SwarmPage.open_trace_on_node: not on a plain tab", async () => {
+    page({ runDir: null, onOpenTrace: vi.fn() });
+    await flush();
+    expect(screen.queryByRole("button", { name: "Open in Trace" })).toBeNull();
   });
 });
