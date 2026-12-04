@@ -3358,8 +3358,77 @@ body,
   overflow-wrap: anywhere;
 }
 
+/* The hub view (src/components/HubView.tsx): lanes around the main session, then the hub log. */
+.swarm-hub {
+  margin: 0 0 var(--space-4);
+}
+
+.swarm-hub-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.swarm-hub-head h3,
+.swarm-hub h4 {
+  margin: 0 0 var(--space-2);
+}
+
+.swarm-hub-lanes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(12rem, 16rem) minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+  margin-bottom: var(--space-4);
+}
+
+.swarm-lane {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+  min-width: 0;
+}
+
+.swarm-hub-centre {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: center;
+  background: var(--accent-subtle);
+}
+
+.swarm-lane-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 18rem;
+  overflow: auto;
+}
+
+.swarm-lane-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  overflow-wrap: anywhere;
+}
+
+.swarm-hub-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 52rem) {
-  .swarm-body {
+  .swarm-body,
+  .swarm-hub-lanes {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { flightContent, flightSession } from "../flight/api";
 import type { CapturePolicy, FlightEvent, TraceTarget } from "../flight/types";
 import { TAB_STATE_EVENT, usePushRefresh } from "../run/events";
+import { hubTab, type HubView as HubData } from "../run/hub";
 import { costText, observeTab, swarmTab, tokensText, type HookEvent, type Severity, type TabObservation } from "../run/observe";
 import {
   agentRunning,
@@ -17,6 +18,7 @@ import {
 } from "../run/swarm";
 import { ESTIMATE_NOTE } from "../run/words";
 import { reportError } from "../uiErrors";
+import { HubView } from "./HubView";
 import { Pill } from "./Pill";
 
 /** Pages of the agent's trace read at most to find its last message (1000 events each). */
@@ -57,6 +59,12 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
   // The capture policy of the selected agent's trace; null until read (the task stays hidden meanwhile).
   const [policy, setPolicy] = useState<CapturePolicy | null>(null);
   const lastSeq = useRef<number | undefined>(undefined);
+  // The tab's ADE hub (dcv2-010). `isHub`: undefined until asked; false when the tab's folder is not a hub root (or
+  // the first read failed): never asked again; true: read again on each refresh.
+  const [hub, setHub] = useState<HubData | null>(null);
+  const isHub = useRef<boolean | undefined>(undefined);
+  // One hub read at a time: a read that hangs never piles up more.
+  const hubBusy = useRef(false);
   // Each refresh takes a number; only the newest one started may apply its answer, and none after unmount.
   const refreshes = useRef(0);
   const live = useRef(true);
@@ -76,6 +84,25 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
     const current = () => live.current && call === refreshes.current;
     try {
       const since = lastSeq.current;
+      // The hub read runs on its own: a slow or failing one never holds back the swarm updates, and a failure keeps
+      // what the hub view had.
+      if (isHub.current !== false && !hubBusy.current) {
+        hubBusy.current = true;
+        hubTab(tabId)
+          .finally(() => {
+            hubBusy.current = false;
+          })
+          .then(
+          (answer) => {
+            if (!live.current) return;
+            isHub.current = answer.hub !== null;
+            setHub(answer.hub);
+          },
+          () => {
+            if (live.current && isHub.current === undefined) isHub.current = false;
+          },
+        );
+      }
       const [observed, delta] = await Promise.all([observeTab(tabId), swarmTab(tabId, since)]);
       if (!current()) return;
       // A gap (events dropped in between, or a stale cursor): read the whole feed again.
@@ -193,6 +220,8 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
           <span className="swarm-tile-value num">{kpis.memoryUpdates}</span>
         </li>
       </ul>
+
+      {hub && <HubView view={hub} subagents={agents} label={label} activity={seen?.hook?.activity ?? null} />}
 
       <div className="swarm-body">
         <div className="swarm-main">

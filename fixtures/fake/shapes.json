@@ -1829,6 +1829,170 @@
     },
     "type": "object"
   },
+  "hub_tab": {
+    "fields": {
+      "hub": {
+        "fields": {
+          "events": {
+            "items": {
+              "fields": {
+                "atMs": {
+                  "nullable": true,
+                  "type": "number"
+                },
+                "branch": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "from": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "kind": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "lane": {
+                  "type": "string"
+                },
+                "repo": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "seq": {
+                  "type": "number"
+                },
+                "severity": {
+                  "type": "string"
+                },
+                "text": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "time": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "to": {
+                  "nullable": true,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "eventsFound": {
+            "type": "boolean"
+          },
+          "folders": {
+            "items": {
+              "fields": {
+                "agentType": {
+                  "type": "string"
+                },
+                "folder": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "policy": {
+            "type": "string"
+          },
+          "release": {
+            "nullable": true,
+            "type": "string"
+          },
+          "roleRuns": {
+            "items": {
+              "fields": {
+                "atMs": {
+                  "nullable": true,
+                  "type": "number"
+                },
+                "exit": {
+                  "type": "number"
+                },
+                "folder": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "model": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "provider": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "secs": {
+                  "nullable": true,
+                  "type": "number"
+                },
+                "severity": {
+                  "type": "string"
+                },
+                "time": {
+                  "nullable": true,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "tested": {
+            "type": "boolean"
+          },
+          "trail": {
+            "items": {
+              "fields": {
+                "atMs": {
+                  "type": "number"
+                },
+                "folder": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "sha": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "text": {
+                  "nullable": true,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "versionNote": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "nullable": true,
+        "type": "object"
+      }
+    },
+    "type": "object"
+  },
   "memory_status": {
     "fields": {
       "available": {

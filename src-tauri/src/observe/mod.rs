@@ -14,6 +14,7 @@ pub mod attention;
 #[allow(dead_code)]
 pub mod forward;
 pub mod hooks;
+pub mod hub;
 pub mod notify;
 pub mod price;
 pub mod push;

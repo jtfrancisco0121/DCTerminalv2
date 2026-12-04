@@ -132,6 +132,7 @@ pub fn run() {
             }
             app.manage(observe_state);
             app.manage(observe::attention::AttentionState::default());
+            app.manage(observe::hub::HubState::default());
             app.manage(flight::host::FlightCache::default());
             app.manage(flight::host::ExportState::default());
             flight::host::spawn_index(app.handle());
@@ -274,6 +275,7 @@ pub fn run() {
             observe::observe_tab,
             observe::observe_tabs,
             observe::swarm_tab,
+            observe::hub::hub_tab,
             observe::nudge_tab,
             observe::claude_version_status,
             observe::run_claude_selftest,

@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FlightEvent, SessionView } from "../flight/types";
+import type { HubTab, HubView } from "../run/hub";
 import type { HookEvent, SubagentInfo, SwarmFeed, TabObservation } from "../run/observe";
 
 const handlers = new Map<string, () => void>();
@@ -18,6 +19,12 @@ vi.mock("../run/observe", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../run/observe")>()),
   observeTab: (tabId: string) => observeTab(tabId),
   swarmTab: (tabId: string, sinceSeq?: number) => swarmTab(tabId, sinceSeq),
+}));
+
+const hubTab = vi.fn<(tabId: string) => Promise<HubTab>>();
+vi.mock("../run/hub", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../run/hub")>()),
+  hubTab: (tabId: string) => hubTab(tabId),
 }));
 
 const flightSession = vi.fn<(request: unknown) => Promise<SessionView>>();
@@ -135,6 +142,7 @@ describe("SwarmPage", () => {
     swarmTab.mockReset().mockResolvedValue({ events: EVENTS, lastSeq: 4, gap: false });
     flightSession.mockReset().mockResolvedValue(session("metadata"));
     flightContent.mockReset().mockResolvedValue({ text: "All tests pass.", redactions: 0, policy: "full" });
+    hubTab.mockReset().mockResolvedValue({ hub: null });
   });
   afterEach(() => {
     cleanup();
@@ -308,5 +316,67 @@ describe("SwarmPage", () => {
     const side = screen.getByRole("region", { name: "Selected agent" });
     expect(side.textContent).toContain("pr-reviewer");
     expect(flightSession).toHaveBeenLastCalledWith(expect.objectContaining({ agent: "a2" }));
+  });
+
+  it("hub_detected_from_tab_cwd: a hub tab shows the hub view, and keeps it live", async () => {
+    const hub: HubView = {
+      name: "toy-hub",
+      release: "1.2.0",
+      tested: true,
+      versionNote: null,
+      policy: "full",
+      folders: [{ folder: "projects/alpha", name: "alpha", agentType: "alpha" }],
+      roleRuns: [],
+      trail: [],
+      events: [],
+      eventsFound: false,
+    };
+    hubTab.mockResolvedValue({ hub });
+    observeTab.mockResolvedValue(seen([...AGENTS, agent({ toolUseId: "t9", agentId: "a9", agentType: "alpha", status: "running" })]));
+    page();
+    await flush();
+    expect(hubTab).toHaveBeenCalledWith("tab-1");
+    const view = screen.getByRole("region", { name: "Hub" });
+    expect(view.textContent).toContain("Hub · toy-hub");
+    expect(within(screen.getByRole("region", { name: "Folder agents" })).getByText("working")).toBeTruthy();
+    await act(async () => handlers.get("tab-state")?.());
+    expect(hubTab).toHaveBeenCalledTimes(2);
+  });
+
+  it("hub_detected_from_tab_cwd: a tab that is not a hub shows no hub view and is not asked again", async () => {
+    page();
+    await flush();
+    expect(screen.queryByRole("region", { name: "Hub" })).toBeNull();
+    await act(async () => handlers.get("tab-state")?.());
+    expect(hubTab).toHaveBeenCalledTimes(1);
+    // A failed hub read never breaks the page.
+    cleanup();
+    hubTab.mockReset().mockRejectedValue(new Error("no backend"));
+    page();
+    await flush();
+    expect(screen.queryByRole("region", { name: "Hub" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("list", { name: "Agents" })).toBeTruthy();
+  });
+
+  it("a slow or failing hub read never holds back the swarm updates", async () => {
+    // A hub read that never answers.
+    hubTab.mockReturnValue(new Promise<HubTab>(() => {}));
+    page();
+    await flush();
+    const log = screen.getByRole("list", { name: "Event log" });
+    expect(within(log).getAllByRole("listitem")).toHaveLength(4);
+    swarmTab.mockResolvedValueOnce({ events: [event(5, "critical", "StopFailure")], lastSeq: 5, gap: false });
+    await act(async () => handlers.get("tab-state")?.());
+    expect(within(log).getAllByRole("listitem")).toHaveLength(5);
+    // The hanging read is not asked again on top of itself.
+    expect(hubTab).toHaveBeenCalledTimes(1);
+    // A hub read that fails: the same.
+    cleanup();
+    hubTab.mockReset().mockRejectedValue(new Error("hub unreadable"));
+    page();
+    await flush();
+    expect(within(screen.getByRole("list", { name: "Event log" })).getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
