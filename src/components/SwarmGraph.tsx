@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { GRAPH_STATUSES, GRAPH_STATUS_LABEL, handoffNode, layoutRadial, type GraphInput } from "../run/graph";
+import { GRAPH_STATUSES, GRAPH_STATUS_GLYPH, GRAPH_STATUS_LABEL, handoffNode, handoffRef, layoutRadial, type GraphInput, type PlacedNode } from "../run/graph";
 import type { HookEvent } from "../run/observe";
 
 /** How long an edge's dash runs after a handoff. */
@@ -43,7 +43,15 @@ type Props = {
   /** The Swarm page's selected agent key (its side card). */
   selected: string | null;
   onSelect: (agentKey: string) => void;
+  /** A "+N more" node: show the list below, which has every agent. */
+  onMore?: () => void;
 };
+
+/** A node's accessible name: what it is, its name and its state; a "+N more" node says what it opens. */
+function nodeName(node: PlacedNode): string {
+  if (node.shape === "more") return `Show ${node.more ?? 0} more agents in the list below`;
+  return `${node.kind ?? "Agent"} ${node.label}, ${GRAPH_STATUS_LABEL[node.status]}`;
+}
 
 const pct = (n: number, of: number) => `${Math.round((n / of) * 100_000) / 1000}%`;
 
@@ -52,13 +60,16 @@ const pct = (n: number, of: number) => `${Math.round((n / of) * 100_000) / 1000}
  * `layoutRadial`. Animation is CSS only (a pulsing ring on a working node, a moving dash along an edge for
  * `HANDOFF_MS` after a handoff), and none at all under reduced motion. A node selects its agent in the page's side card.
  */
-export function SwarmGraph({ input, events, selected, onSelect }: Props) {
+export function SwarmGraph({ input, events, selected, onSelect, onMore }: Props) {
   const layout = useMemo(() => layoutRadial(input), [input]);
   const reduced = useReducedMotion();
 
   // Handoffs seen after the graph opened: node id to when its dash ends.
   const [flowing, setFlowing] = useState<ReadonlyMap<string, number>>(new Map());
   const seenSeq = useRef<number | null>(null);
+  // Handoffs to a node the graph does not have yet (the agent comes with a later poll): tried again each render
+  // until their node shows or they are stale.
+  const waiting = useRef<HookEvent[]>([]);
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
   useEffect(() => {
     const last = events.length > 0 ? events[events.length - 1]!.seq : 0;
@@ -67,11 +78,14 @@ export function SwarmGraph({ input, events, selected, onSelect }: Props) {
     if (since === null) return;
     const now = Date.now();
     const fresh = new Set<string>();
-    for (const event of events) {
-      if (event.seq <= since || now - event.atMs > FRESH_MS) continue;
+    const still: HookEvent[] = [];
+    for (const event of [...waiting.current, ...events.filter((e) => e.seq > since)]) {
+      if (now - event.atMs > FRESH_MS || !handoffRef(event)) continue;
       const id = handoffNode(event, input);
       if (id) fresh.add(id);
+      else still.push(event);
     }
+    waiting.current = still;
     if (fresh.size === 0) return;
     const until = now + HANDOFF_MS;
     setFlowing((current) => new Map([...current, ...[...fresh].map((id) => [id, until] as const)]));
@@ -88,6 +102,12 @@ export function SwarmGraph({ input, events, selected, onSelect }: Props) {
   }, []);
 
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  // A roving tab stop: the node last focused, else the selected agent's, else the main session.
+  const [current, setCurrent] = useState<string | null>(null);
+  const has = (id: string | null) => id !== null && layout.nodes.some((n) => n.id === id);
+  const stop = has(current)
+    ? current
+    : (layout.nodes.find((n) => selected !== null && n.agentKey === selected)?.id ?? layout.nodes[0]?.id ?? null);
   const onKeyDown = (index: number) => (e: KeyboardEvent<HTMLButtonElement>) => {
     const count = layout.nodes.length;
     const next =
@@ -128,6 +148,7 @@ export function SwarmGraph({ input, events, selected, onSelect }: Props) {
         </svg>
         {layout.nodes.map((node, index) => {
           const key = node.agentKey ?? null;
+          const isMore = node.shape === "more";
           const glow = !reduced && node.status === "working";
           return (
             <button
@@ -138,15 +159,21 @@ export function SwarmGraph({ input, events, selected, onSelect }: Props) {
               type="button"
               className={`swarm-node swarm-node--${node.shape ?? "agent"} swarm-node--ring${node.ring} swarm-node--${node.status}${glow ? " swarm-node-glow" : ""}`}
               style={{ left: pct(node.x, layout.width), top: pct(node.y, layout.height), width: pct(node.size, layout.width) }}
-              aria-label={`${node.kind ?? "Agent"} ${node.label}, ${GRAPH_STATUS_LABEL[node.status]}`}
+              tabIndex={node.id === stop ? 0 : -1}
+              aria-label={nodeName(node)}
               aria-pressed={key !== null ? selected === key : undefined}
-              aria-disabled={key === null ? true : undefined}
-              title={`${node.kind ?? "Agent"} ${node.label}`}
+              aria-disabled={key === null && !isMore ? true : undefined}
+              title={isMore ? nodeName(node) : `${node.kind ?? "Agent"} ${node.label}`}
               onClick={() => {
                 if (key !== null) onSelect(key);
+                else if (isMore) onMore?.();
               }}
+              onFocus={() => setCurrent(node.id)}
               onKeyDown={onKeyDown(index)}
             >
+              <span className="swarm-node-glyph" aria-hidden="true">
+                {GRAPH_STATUS_GLYPH[node.status]}
+              </span>
               <span className="swarm-node-label">{node.label}</span>
             </button>
           );
@@ -155,8 +182,10 @@ export function SwarmGraph({ input, events, selected, onSelect }: Props) {
       <ul className="swarm-legend" aria-label="Graph legend">
         {GRAPH_STATUSES.map((status) => (
           <li key={status} className="swarm-legend-item">
-            <span className={`swarm-legend-dot swarm-node--${status}`} aria-hidden="true" />
-            {GRAPH_STATUS_LABEL[status]}
+            <span className={`swarm-legend-dot swarm-node--${status}`} aria-hidden="true">
+              <span className="swarm-node-glyph">{GRAPH_STATUS_GLYPH[status]}</span>
+            </span>
+            <span>{GRAPH_STATUS_LABEL[status]}</span>
           </li>
         ))}
       </ul>

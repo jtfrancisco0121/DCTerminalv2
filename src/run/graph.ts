@@ -23,6 +23,18 @@ export const GRAPH_STATUS_LABEL: Record<GraphStatus, string> = {
 };
 
 /**
+ * Each state's mark inside its node and in the legend: the state reads without colour, and without motion (under
+ * reduced motion a working node does not pulse).
+ */
+export const GRAPH_STATUS_GLYPH: Record<GraphStatus, string> = {
+  working: "▸",
+  passed: "✓",
+  warning: "!",
+  critical: "✕",
+  waiting: "…",
+};
+
+/**
  * `agent`: a circle; `run`: a dashed circle (a hub role run); `trail`: a rounded square (a journal entry or commit);
  * `more`: the "+N more" node standing for what a full ring or arc leaves out (the list below has them all).
  */
@@ -401,14 +413,19 @@ export function hubGraph(
 
 const SPAWN_TOOLS = new Set(["Agent", "Task"]);
 
+/** The id a handoff event names its agent by (agent id, or the spawn tool's use id); null for any other event. */
+export function handoffRef(event: HookEvent): string | null {
+  if (event.event === "SubagentStart" || event.event === "SubagentStop") return event.agentId;
+  if ((event.event === "PreToolUse" || event.event === "PostToolUse") && event.toolName && SPAWN_TOOLS.has(event.toolName)) return event.toolUseId;
+  return null;
+}
+
 /**
  * The node a hook event hands work to or from: a sub-agent's start or stop (by its agent id), or the spawn tool's
  * call or result (by its tool use id). Null for any other event, or one about no node of the graph.
  */
 export function handoffNode(event: HookEvent, input: GraphInput): string | null {
-  let ref: string | null = null;
-  if (event.event === "SubagentStart" || event.event === "SubagentStop") ref = event.agentId;
-  else if ((event.event === "PreToolUse" || event.event === "PostToolUse") && event.toolName && SPAWN_TOOLS.has(event.toolName)) ref = event.toolUseId;
+  const ref = handoffRef(event);
   if (!ref) return null;
   return input.nodes.find((node) => node.aliases?.includes(ref))?.id ?? null;
 }

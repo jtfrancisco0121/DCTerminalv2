@@ -113,31 +113,92 @@ describe("SwarmGraph", () => {
   });
 
   it("SwarmGraph.keyboard_focus_moves_between_nodes", () => {
-    graph();
+    graph({ selected: "a2" });
     const buttons = within(screen.getByRole("group", { name: "Agent graph" })).getAllByRole("button");
     expect(buttons).toHaveLength(4);
     for (const b of buttons) {
       expect(b.tagName).toBe("BUTTON");
       expect(b.getAttribute("aria-label")).toMatch(/, (Working|Passed|Warning|Critical|Waiting)$/);
-      // In the tab order: Tab moves between them.
-      expect(b.tabIndex).toBe(0);
     }
-    buttons[0]!.focus();
-    fireEvent.keyDown(buttons[0]!, { key: "ArrowRight" });
+    // A roving tab stop: one node (the selected one) is in the tab order, the rest are reached with the arrows.
+    const stops = () => buttons.map((b) => b.tabIndex);
+    expect(stops()).toEqual([-1, -1, 0, -1]);
+    buttons[2]!.focus();
+    fireEvent.keyDown(buttons[2]!, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(buttons[3]);
+    expect(stops()).toEqual([-1, -1, -1, 0]);
+    fireEvent.keyDown(buttons[3]!, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(buttons[2]);
+    fireEvent.keyDown(buttons[2]!, { key: "ArrowUp" });
     expect(document.activeElement).toBe(buttons[1]);
     fireEvent.keyDown(buttons[1]!, { key: "ArrowDown" });
     expect(document.activeElement).toBe(buttons[2]);
-    fireEvent.keyDown(buttons[2]!, { key: "ArrowLeft" });
-    expect(document.activeElement).toBe(buttons[1]);
-    fireEvent.keyDown(buttons[1]!, { key: "End" });
+    fireEvent.keyDown(buttons[2]!, { key: "End" });
     expect(document.activeElement).toBe(buttons[3]);
     // Wraps round at the ends.
     fireEvent.keyDown(buttons[3]!, { key: "ArrowRight" });
     expect(document.activeElement).toBe(buttons[0]);
+    expect(stops()).toEqual([0, -1, -1, -1]);
     fireEvent.keyDown(buttons[0]!, { key: "ArrowUp" });
     expect(document.activeElement).toBe(buttons[3]);
     fireEvent.keyDown(buttons[3]!, { key: "Home" });
     expect(document.activeElement).toBe(buttons[0]);
+  });
+
+  it("with nothing selected, the main session is the tab stop", () => {
+    graph();
+    const buttons = within(screen.getByRole("group", { name: "Agent graph" })).getAllByRole("button");
+    expect(buttons.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1]);
+  });
+
+  it("SwarmGraph.status_has_non_colour_cue", () => {
+    reducedMotion(true);
+    const input: GraphInput = {
+      centre: { id: "main", label: "m", status: "working" },
+      nodes: (["passed", "warning", "critical", "waiting"] as const).map((status) => ({ id: status, label: status, group: status, parent: null, status })),
+    };
+    graph({ input });
+    const glyph = (name: RegExp) => node(name).querySelector(".swarm-node-glyph")?.textContent ?? "";
+    const glyphs = [glyph(/^Main session/), glyph(/^Agent passed/), glyph(/^Agent warning/), glyph(/^Agent critical/), glyph(/^Agent waiting/)];
+    // Each state has its own mark, also under reduced motion (the working node has no glow there).
+    expect(glyphs.every((g) => g.length > 0)).toBe(true);
+    expect(new Set(glyphs).size).toBe(5);
+    expect(node(/^Main session/).className).not.toContain("swarm-node-glow");
+    // The legend shows the same marks.
+    const legend = within(screen.getByRole("list", { name: "Graph legend" })).getAllByRole("listitem");
+    expect(legend.map((li) => li.querySelector(".swarm-node-glyph")?.textContent)).toEqual(glyphs);
+  });
+
+  it("SwarmGraph.handoff_to_a_node_not_yet_drawn_animates_once_it_is", () => {
+    const { container, rerender, onSelect } = graph();
+    const late = [handoff(1, "a9", NOW)];
+    rerender(<SwarmGraph input={INPUT} events={late} selected={null} onSelect={onSelect} />);
+    expect(container.querySelectorAll(".swarm-edge-flow")).toHaveLength(0);
+    // The next poll brings the agent itself: its edge runs now, then stops.
+    const withAgent = tabGraph("Claude · app", "working", [agent({}), agent({ agentId: "a9", toolUseId: "t9", agentType: "Explore" })]);
+    rerender(<SwarmGraph input={withAgent} events={late} selected={null} onSelect={onSelect} />);
+    expect(edgeTo(container, "a9").getAttribute("class")).toContain("swarm-edge-flow");
+    act(() => vi.advanceTimersByTime(HANDOFF_MS + 10));
+    expect(edgeTo(container, "a9").getAttribute("class")).not.toContain("swarm-edge-flow");
+  });
+
+  it("a handoff kept waiting for its node is dropped once it is stale", () => {
+    const { container, rerender, onSelect } = graph();
+    const late = [handoff(1, "a9", NOW)];
+    rerender(<SwarmGraph input={INPUT} events={late} selected={null} onSelect={onSelect} />);
+    act(() => vi.advanceTimersByTime(10_000));
+    const withAgent = tabGraph("Claude · app", "working", [agent({}), agent({ agentId: "a9", toolUseId: "t9", agentType: "Explore" })]);
+    rerender(<SwarmGraph input={withAgent} events={late} selected={null} onSelect={onSelect} />);
+    expect(container.querySelectorAll(".swarm-edge-flow")).toHaveLength(0);
+  });
+
+  it("a '+N more' node opens the list", () => {
+    const onMore = vi.fn();
+    const crowd = tabGraph("m", "working", Array.from({ length: 40 }, (_, i) => agent({ agentId: `x${i}`, toolUseId: `tx${i}`, status: "completed" })));
+    graph({ input: crowd, onMore });
+    const more = within(screen.getByRole("group", { name: "Agent graph" })).getByRole("button", { name: /^Show \d+ more agents in the list below$/ });
+    fireEvent.click(more);
+    expect(onMore).toHaveBeenCalledTimes(1);
   });
 
   it("selects an agent node's key on click; a node with no agent selects nothing", () => {
@@ -153,6 +214,6 @@ describe("SwarmGraph", () => {
   it("shows the legend", () => {
     graph();
     const legend = screen.getByRole("list", { name: "Graph legend" });
-    expect(within(legend).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Working", "Passed", "Warning", "Critical", "Waiting"]);
+    expect(within(legend).getAllByRole("listitem").map((li) => li.lastElementChild?.textContent)).toEqual(["Working", "Passed", "Warning", "Critical", "Waiting"]);
   });
 });

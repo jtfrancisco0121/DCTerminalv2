@@ -3439,7 +3439,7 @@ body,
 .swarm-graph-canvas {
   position: relative;
   width: 100%;
-  max-width: 48rem;
+  max-width: 44rem;
   margin: 0 auto;
 }
 
@@ -3493,6 +3493,12 @@ body,
 }
 
 .swarm-node--trail {
+  border-radius: var(--radius-sm);
+}
+
+/* "+N more": stands for the agents a full ring leaves to the list below. */
+.swarm-node--more {
+  border-style: dotted;
   border-radius: var(--radius-sm);
 }
 
@@ -3556,6 +3562,27 @@ body,
   }
 }
 
+/* Each state's mark (src/run/graph.ts GRAPH_STATUS_GLYPH): the state without colour or motion. */
+.swarm-node-glyph {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: var(--node-ring);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.swarm-node--ring0 .swarm-node-glyph {
+  font-size: var(--text-lg);
+}
+
+:is(.swarm-node--ring3, .swarm-node--ring4) .swarm-node-glyph {
+  font-size: var(--text-2xs);
+}
+
 .swarm-node-label {
   position: absolute;
   top: calc(100% + var(--space-1));
@@ -3594,10 +3621,15 @@ body,
 }
 
 .swarm-legend-dot {
-  width: 0.625rem;
-  height: 0.625rem;
+  display: inline-grid;
+  width: 1rem;
+  height: 1rem;
   border: 2px solid var(--node-ring);
   border-radius: 50%;
+}
+
+.swarm-legend-dot .swarm-node-glyph {
+  font-size: var(--text-2xs);
 }
 
 @media (max-width: 52rem) {
