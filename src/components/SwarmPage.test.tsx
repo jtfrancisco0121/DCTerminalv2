@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NotifySettings } from "../bridge";
 import type { FlightEvent, SessionView } from "../flight/types";
 import type { HubTab, HubView } from "../run/hub";
 import type { HookEvent, SubagentInfo, SwarmFeed, TabObservation } from "../run/observe";
@@ -32,6 +33,12 @@ const flightContent = vi.fn<(target: unknown, ref: unknown) => Promise<{ text: s
 vi.mock("../flight/api", () => ({
   flightSession: (request: unknown) => flightSession(request),
   flightContent: (target: unknown, ref: unknown) => flightContent(target, ref),
+}));
+
+const setNotifySettings = vi.fn<(notify: NotifySettings) => Promise<NotifySettings>>();
+vi.mock("../bridge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../bridge")>()),
+  setNotifySettings: (notify: NotifySettings) => setNotifySettings(notify),
 }));
 
 const { SwarmPage } = await import("./SwarmPage");
@@ -130,7 +137,15 @@ const session = (policy: SessionView["policy"]): SessionView => ({
 
 const flush = () => act(async () => {});
 
-function page(props: { runDir?: string | null; configDir?: string | null } = {}) {
+function page(
+  props: {
+    runDir?: string | null;
+    configDir?: string | null;
+    notify?: NotifySettings | null;
+    onNotifySaved?: (notify: NotifySettings) => void;
+    focusSeq?: number | null;
+  } = {},
+) {
   return render(<SwarmPage tabId="tab-1" label="Claude · hub" configDir="/u/.claude" {...props} onClose={() => {}} />);
 }
 
@@ -143,6 +158,7 @@ describe("SwarmPage", () => {
     flightSession.mockReset().mockResolvedValue(session("metadata"));
     flightContent.mockReset().mockResolvedValue({ text: "All tests pass.", redactions: 0, policy: "full" });
     hubTab.mockReset().mockResolvedValue({ hub: null });
+    setNotifySettings.mockReset().mockImplementation(async (notify) => notify);
   });
   afterEach(() => {
     cleanup();
@@ -438,5 +454,63 @@ describe("SwarmPage", () => {
     await flush();
     expect(within(screen.getByRole("list", { name: "Event log" })).getAllByRole("listitem")).toHaveLength(4);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("critical_alert_toggle_default_off: off by default, and turning it on saves the setting", async () => {
+    const saved = vi.fn();
+    const notify: NotifySettings = { master: true, events: { "needs-you": false } };
+    page({ notify, onNotifySaved: saved });
+    await flush();
+    const toggle = screen.getByRole("checkbox", { name: "Turn on alerts for critical findings" }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    expect(setNotifySettings).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    // The other switches are kept; only the critical-finding one is added.
+    expect(setNotifySettings).toHaveBeenCalledWith({ master: true, events: { "needs-you": false, "critical-finding": true } });
+    expect(saved).toHaveBeenCalledWith({ master: true, events: { "needs-you": false, "critical-finding": true } });
+  });
+
+  it("critical_alert_toggle_default_off: a saved on shows on; the master switch off disables it", async () => {
+    page({ notify: { master: true, events: { "critical-finding": true } } });
+    await flush();
+    expect((screen.getByRole("checkbox", { name: "Turn on alerts for critical findings" }) as HTMLInputElement).checked).toBe(true);
+    cleanup();
+    page({ notify: { master: false, events: { "critical-finding": true } } });
+    await flush();
+    expect((screen.getByRole("checkbox", { name: "Turn on alerts for critical findings" }) as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText(/Notifications are off in Settings/)).toBeTruthy();
+  });
+
+  it("alert_opens_swarm_on_agent: the alert's event is highlighted and its agent selected", async () => {
+    swarmTab.mockResolvedValue({
+      events: [...EVENTS, { ...event(5, "critical", "PostToolUseFailure", "a2"), agentType: "dcv2:pr-reviewer" }],
+      lastSeq: 5,
+      gap: false,
+    });
+    page({ focusSeq: 5 });
+    await flush();
+    // The severity filter would hide nothing; the row is marked as the current one.
+    const log = screen.getByRole("list", { name: "Event log" });
+    const current = within(log)
+      .getAllByRole("listitem")
+      .filter((row) => row.getAttribute("aria-current") === "true");
+    expect(current).toHaveLength(1);
+    expect(current[0]!.className).toContain("swarm-log-row-focus");
+    expect(current[0]!.textContent).toContain("pr-reviewer");
+    const side = screen.getByRole("region", { name: "Selected agent" });
+    expect(within(side).getByRole("heading", { level: 3 }).textContent).toBe("pr-reviewer");
+    // The person can still pick another agent afterwards.
+    fireEvent.click(within(screen.getByRole("list", { name: "Agents" })).getByRole("button", { name: /^implementer/ }));
+    await flush();
+    expect(within(side).getByRole("heading", { level: 3 }).textContent).toBe("implementer");
+  });
+
+  it("alert_opens_swarm_on_agent: no focus marks no row", async () => {
+    page();
+    await flush();
+    const log = screen.getByRole("list", { name: "Event log" });
+    expect(within(log).getAllByRole("listitem").some((row) => row.hasAttribute("aria-current"))).toBe(false);
   });
 });

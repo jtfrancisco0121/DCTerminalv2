@@ -59,6 +59,10 @@ pub fn reduce(payload: &Value) -> Value {
             );
         }
     }
+    // PostToolUseFailure: the person pressed Esc mid-tool (a flag, not a failure the app alerts on).
+    if let Some(Value::Bool(interrupt)) = payload.get("is_interrupt") {
+        out.insert("is_interrupt".into(), Value::Bool(*interrupt));
+    }
     if let Some(Value::Array(tasks)) = payload.get("background_tasks") {
         let running = tasks
             .iter()

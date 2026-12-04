@@ -414,7 +414,8 @@ pub fn check_export_endpoint(text: &str) -> Result<String, String> {
 pub struct NotifySettings {
     #[serde(default = "default_true")]
     pub master: bool,
-    /// Event kind (`needs-you`, `stall`, …) → on. A kind not listed is on.
+    /// Event kind (`needs-you`, `stall`, …) → on. A kind not listed is on, except an opt-in one
+    /// (`critical-finding`, dcv2-009), which is off until set.
     #[serde(default)]
     pub events: std::collections::BTreeMap<String, bool>,
 }
@@ -431,7 +432,9 @@ impl Default for NotifySettings {
 impl NotifySettings {
     /// The master switch and the event's own switch are both on.
     pub fn enabled(&self, kind: &str) -> bool {
-        self.master && self.events.get(kind).copied().unwrap_or(true)
+        let default =
+            !crate::observe::attention::Kind::from_key(kind).is_some_and(|k| k.is_opt_in());
+        self.master && self.events.get(kind).copied().unwrap_or(default)
     }
 }
 

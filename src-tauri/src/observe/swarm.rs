@@ -42,6 +42,12 @@ pub fn severity(status: &str) -> Severity {
 fn event_status(event: &Value) -> Option<&'static str> {
     let name = event.get("hook_event_name").and_then(Value::as_str)?;
     Some(match name {
+        // An interrupted tool (the person pressed Esc) is their own doing, not a failure.
+        "PostToolUseFailure"
+            if event.get("is_interrupt").and_then(Value::as_bool) == Some(true) =>
+        {
+            "info"
+        }
         "PostToolUseFailure" => "error",
         "StopFailure" => "fail",
         "PermissionRequest" => "blocked",
@@ -78,6 +84,25 @@ pub struct HookEvent {
     pub tool_name: Option<String>,
     pub tool_use_id: Option<String>,
     pub severity: Severity,
+}
+
+/// dcv2-009: the kind of finding of a critical event that alerts. Only a failed agent (`StopFailure` →
+/// `agent-failed`) does, by the owner's decision; a failed tool stays critical in the log but never alerts, and a
+/// warning, an info or a passed event never does.
+pub fn critical_finding(event: &HookEvent) -> Option<&'static str> {
+    if event.severity != Severity::Critical {
+        return None;
+    }
+    (event.event == "StopFailure").then_some("agent-failed")
+}
+
+/// One critical event of a tab, as the attention detector sees it: no tool input, prompt or message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CriticalFact {
+    pub seq: u64,
+    pub finding: &'static str,
+    /// The sub-agent's type; None for the tab's main agent.
+    pub agent_type: Option<String>,
 }
 
 /// What `swarm_tab` returns.
@@ -155,6 +180,20 @@ impl HookRing {
             last_seq: newest,
             gap: stale || after < self.dropped_through,
         }
+    }
+
+    /// The kept critical events, oldest first (dcv2-009).
+    pub fn criticals(&self) -> Vec<CriticalFact> {
+        self.events
+            .iter()
+            .filter_map(|e| {
+                critical_finding(e).map(|finding| CriticalFact {
+                    seq: e.seq,
+                    finding,
+                    agent_type: e.agent_type.clone(),
+                })
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -426,5 +465,45 @@ mod tests {
         assert_eq!(list[2].status, "failed");
         // A foreground agent's own result line says how it ended.
         assert_eq!(list[3].status, "spawned");
+    }
+
+    #[test]
+    fn warning_does_not_alert() {
+        let mut ring = HookRing::default();
+        let events = [
+            json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash"}),
+            json!({"hook_event_name": "Notification", "notification_type": "permission_prompt"}),
+            json!({"hook_event_name": "Notification", "notification_type": "idle_prompt"}),
+            json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"}),
+            json!({"hook_event_name": "SubagentStop", "agent_id": "a1"}),
+            json!({"hook_event_name": "PostToolUseFailure", "agent_id": "a1", "agent_type": "dcv2:implementer", "tool_name": "Bash"}),
+            json!({"hook_event_name": "StopFailure"}),
+        ];
+        for (i, event) in events.iter().enumerate() {
+            assert!(ring.push(event, i as u64));
+        }
+        let feed = ring.since(None);
+        // Warning, info and passed events have no finding; nor has a failed tool, critical as it is (dcv2-009).
+        assert_eq!(feed.events[5].severity, Severity::Critical);
+        assert_eq!(critical_finding(&feed.events[5]), None);
+        for e in &feed.events[..5] {
+            assert_ne!(e.severity, Severity::Critical, "{}", e.event);
+            assert_eq!(critical_finding(e), None, "{}", e.event);
+        }
+        for severity in [Severity::Warning, Severity::Info, Severity::Passed] {
+            let e = HookEvent {
+                severity,
+                ..feed.events[6].clone()
+            };
+            assert_eq!(critical_finding(&e), None, "{severity:?}");
+        }
+        assert_eq!(
+            ring.criticals(),
+            vec![CriticalFact {
+                seq: 7,
+                finding: "agent-failed",
+                agent_type: None
+            },]
+        );
     }
 }

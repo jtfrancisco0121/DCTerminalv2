@@ -379,6 +379,27 @@ describe("App attention control", () => {
   });
 });
 
+describe("App swarm focus (dcv2-009)", () => {
+  it("alert_opens_swarm_on_agent: a swarm-focus for a tab of this window opens its Swarm page; another window's tab does not", async () => {
+    const events = await import("@tauri-apps/api/event");
+    const listen = events.listen as unknown as ReturnType<typeof vi.fn>;
+    state = { ...state, activeTabId: tab.id, tabs: [tab] };
+    render(<App />);
+    expect(await screen.findByTestId("status-account")).toBeTruthy();
+    const fire = async (payload: unknown) => {
+      const handlers = listen.mock.calls.filter(([name]) => name === "swarm-focus").map(([, fn]) => fn as (e: unknown) => void);
+      expect(handlers.length).toBeGreaterThan(0);
+      await act(async () => handlers.forEach((fn) => fn({ payload })));
+    };
+    await fire({ tabId: "tab_elsewhere", seq: 3 });
+    expect(screen.queryByRole("region", { name: "Swarm" })).toBeNull();
+    await fire({ tabId: tab.id, seq: 3 });
+    expect(await screen.findByRole("region", { name: "Swarm" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Turn on alerts for critical findings" })).toBeTruthy();
+    state = { ...state, activeTabId: null, tabs: [] };
+  });
+});
+
 describe("App tab cycling and font zoom", () => {
   it("Ctrl+Tab selects the next tab and wraps; Ctrl+Shift+plus raises the font size by one", async () => {
     const bridge = await import("./bridge");

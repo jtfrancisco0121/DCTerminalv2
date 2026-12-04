@@ -448,6 +448,16 @@ impl HookServer {
         }
     }
 
+    /// The tab's kept critical events (dcv2-009), copied under the lock.
+    pub fn criticals(&self, tab_id: &str) -> Vec<super::swarm::CriticalFact> {
+        let shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        shared
+            .rings
+            .get(tab_id)
+            .map(|ring| ring.criticals())
+            .unwrap_or_default()
+    }
+
     /// Whether the tab has a ring (tests: `forget_tab` frees it).
     #[cfg(test)]
     pub fn has_ring(&self, tab_id: &str) -> bool {
@@ -638,8 +648,9 @@ mod tests {
         let mut fields = doc_list("The forwarder keeps only:");
         assert_eq!(fields.pop().as_deref(), Some("background_running"));
         assert_eq!(fields.pop().as_deref(), Some("background_tasks"));
-        // The derived (not copied) field comes right before them.
+        // The derived (not copied) fields come right before them.
         assert_eq!(fields.pop().as_deref(), Some("batch_tool_ids"));
+        assert_eq!(fields.pop().as_deref(), Some("is_interrupt"));
         assert_eq!(fields.len(), forward::KEPT_FIELDS.len(), "{fields:?}");
         fields.sort();
         let mut code: Vec<String> = forward::KEPT_FIELDS.iter().map(|e| e.to_string()).collect();
@@ -1342,30 +1353,42 @@ mod af11_tests {
         let mut seen = 0;
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
-            let payload: Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            let out = forward::reduce(&payload);
-            for key in out.as_object().unwrap().keys() {
-                assert!(
-                    forward::KEPT_FIELDS.contains(&key.as_str())
-                        || key == "background_running"
-                        || key == "batch_tool_ids",
-                    "{path:?} forwards {key}"
-                );
-            }
-            let text = out.to_string();
-            for banned in [
-                "compact_summary",
-                "custom_instructions",
-                "tool_input",
-                "tool_response",
-                "file_path",
-                "\"cwd\"",
-                "old_cwd",
-                "new_cwd",
-                "transcript_path",
-            ] {
-                assert!(!text.contains(banned), "{path:?} forwards {banned}");
+            let raw = std::fs::read_to_string(&path).unwrap();
+            // A `.jsonl` capture holds one payload per line (dcv2-009's real tool failures).
+            let payloads: Vec<Value> = if path.extension().is_some_and(|e| e == "jsonl") {
+                raw.lines()
+                    .map(|l| serde_json::from_str(l).unwrap())
+                    .collect()
+            } else {
+                vec![serde_json::from_str(&raw).unwrap()]
+            };
+            for payload in payloads {
+                let out = forward::reduce(&payload);
+                for key in out.as_object().unwrap().keys() {
+                    assert!(
+                        forward::KEPT_FIELDS.contains(&key.as_str())
+                            || key == "background_running"
+                            || key == "batch_tool_ids"
+                            || key == "is_interrupt",
+                        "{path:?} forwards {key}"
+                    );
+                }
+                let text = out.to_string();
+                for banned in [
+                    "compact_summary",
+                    "custom_instructions",
+                    "tool_input",
+                    "tool_response",
+                    "file_path",
+                    "\"cwd\"",
+                    "old_cwd",
+                    "new_cwd",
+                    "transcript_path",
+                    "\"error\"",
+                    "duration_ms",
+                ] {
+                    assert!(!text.contains(banned), "{path:?} forwards {banned}");
+                }
             }
             seen += 1;
         }
@@ -1422,21 +1445,32 @@ mod claude_2_1_326_tests {
         let mut events = Vec::new();
         for entry in std::fs::read_dir(dir).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().to_string();
-            let payload = fixture(&name);
             let event = name.split('.').next().unwrap().to_string();
+            if name.ends_with(".jsonl") {
+                // A live capture (dcv2-009): one payload per line, the named event among them.
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("src/fixtures/claude-2.1.326/hooks")
+                    .join(&name);
+                let mut found = false;
+                for line in std::fs::read_to_string(path).unwrap().lines() {
+                    let payload: Value = serde_json::from_str(line).unwrap();
+                    assert!(payload["session_id"].is_string(), "{name}");
+                    found |= payload["hook_event_name"] == event.as_str();
+                }
+                assert!(found, "{name} has no {event}");
+                events.push(event);
+                continue;
+            }
+            let payload = fixture(&name);
             assert_eq!(payload["hook_event_name"], event.as_str(), "{name}");
             assert!(payload["session_id"].is_string(), "{name}");
             events.push(event);
         }
-        // Every registered event `-p` can fire was recorded; Notification,
-        // PermissionRequest and the two failure events need a live tab.
+        // Every registered event `-p` can fire was recorded (PostToolUseFailure from a failing `cat`, dcv2-009);
+        // Notification, PermissionRequest and StopFailure need a live tab.
+        assert!(events.iter().any(|e| e == "PostToolUseFailure"));
         for event in EVENTS {
-            let live_only = [
-                "Notification",
-                "PermissionRequest",
-                "StopFailure",
-                "PostToolUseFailure",
-            ];
+            let live_only = ["Notification", "PermissionRequest", "StopFailure"];
             if !live_only.contains(event) {
                 assert!(events.iter().any(|e| e == event), "{event} not recorded");
             }

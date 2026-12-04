@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttentionEvent } from "./AttentionNotice";
 
 let handler: ((event: { payload: AttentionEvent }) => void) | null = null;
+const emit = vi.fn(async (_name: string, _payload: unknown) => {});
 vi.mock("@tauri-apps/api/event", () => ({
+  emit: (name: string, payload: unknown) => emit(name, payload),
   listen: vi.fn(async (_name: string, fn: (event: { payload: AttentionEvent }) => void) => {
     handler = fn;
     return () => {
@@ -82,5 +84,21 @@ describe("AttentionNotices", () => {
     // No Results link on another kind of notice.
     await send(event(1));
     expect(screen.queryByRole("button", { name: "Results" })).toBeNull();
+  });
+
+  it("alert_opens_swarm_on_agent: a critical finding's notice opens the Swarm page on its event", async () => {
+    emit.mockClear();
+    render(<AttentionNotices />);
+    await act(async () => {});
+    await send({ kind: "critical-finding", tabId: "t9", windowLabel: "main", runId: null, text: "dcv2: implementer: the agent failed", seq: 12 });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Show in Swarm" }));
+    });
+    expect(focusTab).toHaveBeenCalledWith("t9");
+    expect(emit).toHaveBeenCalledWith("swarm-focus", { tabId: "t9", seq: 12 });
+    expect(screen.queryByText("dcv2: implementer: the agent failed")).toBeNull();
+    // Other kinds have no such button.
+    await send(event(2));
+    expect(screen.queryByRole("button", { name: "Show in Swarm" })).toBeNull();
   });
 });

@@ -18,6 +18,8 @@ import {
   prCount,
   prFraction,
   ATTENTION_KINDS,
+  notifyKindOn,
+  OPT_IN_KINDS,
   checkTone,
   evalBaseText,
   evalCheckText,
@@ -689,5 +691,16 @@ describe("tabProgress word", () => {
     expect(tabProgress({ ...base, stage: "failed" })!.word).toBe(FAILED_TEXT);
     expect(tabProgress({ ...base, stage: "ship-approval", eval: { group: "g", index: 0 } as never })!.word).toBe(EVAL_FINISHED_TEXT);
     expect(tabProgress({ ...base, stage: "mystery" })!.word).toBe("mystery");
+  });
+});
+
+describe("notifyKindOn", () => {
+  it("critical_alert_toggle_default_off: critical-finding is off unless saved on; the rest are on unless saved off", () => {
+    expect(OPT_IN_KINDS).toEqual(["critical-finding"]);
+    expect(notifyKindOn({ master: true, events: {} }, "critical-finding")).toBe(false);
+    expect(notifyKindOn({ master: true, events: { "critical-finding": true } }, "critical-finding")).toBe(true);
+    expect(notifyKindOn({ master: true, events: {} }, "needs-you")).toBe(true);
+    expect(notifyKindOn({ master: true, events: { "needs-you": false } }, "needs-you")).toBe(false);
+    expect(PUSH_KINDS.map((k) => k.key)).not.toContain("critical-finding");
   });
 });

@@ -24,6 +24,16 @@ pub const TAB_STATE_EVENT: &str = "tab-state";
 pub const RUN_STATE_EVENT: &str = "run-state";
 /// A tab's stall flag flipped.
 pub const STALL_EVENT: &str = "stall";
+/// dcv2-009: open the Swarm page of a tab on one of its events (a critical finding's notification was followed).
+pub const SWARM_FOCUS_EVENT: &str = "swarm-focus";
+
+/// What [`SWARM_FOCUS_EVENT`] carries.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmFocus {
+    pub tab_id: String,
+    pub seq: u64,
+}
 
 /// Which sinks get an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +79,8 @@ pub struct AttentionPayload {
     pub window_label: Option<String>,
     pub run_id: Option<String>,
     pub text: String,
+    /// A critical finding's Swarm event (its seq in the tab's ring), for "Show in Swarm".
+    pub seq: Option<u64>,
 }
 
 impl AttentionPayload {
@@ -79,6 +91,7 @@ impl AttentionPayload {
             window_label: event.window_label.clone(),
             run_id: event.run_id.clone(),
             text: event.text(),
+            seq: event.critical_seq(),
         }
     }
 }
@@ -113,6 +126,10 @@ impl AppNotifier {
 
 impl Notifier for AppNotifier {
     fn notify(&self, event: &Event, app_active: bool) {
+        // An opt-in kind that is off leaves no trace at all: no log line, no push, no notice.
+        if event.kind.is_opt_in() && !self.settings().enabled(event.kind.key()) {
+            return;
+        }
         RunLogNotifier.notify(event, app_active);
         // The phone gets the app-only kinds, whatever the Mac's switches say.
         if let Ok(settings) = self.app.state::<Mutex<SettingsStore>>().lock() {
@@ -203,6 +220,7 @@ pub fn send_test_notification(app: AppHandle) -> Result<(), String> {
             window_label: None,
             run_id: None,
             text: text.into(),
+            seq: None,
         },
     );
     app.notification()
@@ -322,5 +340,31 @@ mod tests {
             "cleared with the master off"
         );
         assert_eq!(badge_count(&Snapshot::default(), &on), 0);
+    }
+
+    #[test]
+    fn critical_alert_toggle_default_off() {
+        let none = Sinks {
+            in_app: false,
+            system: false,
+            bounce: false,
+        };
+        let defaults = NotifySettings::default();
+        assert!(!defaults.enabled(Kind::CriticalFinding.key()));
+        assert_eq!(route(Kind::CriticalFinding, &defaults, false), none);
+        // Only the opt-in kind is off by default.
+        for kind in Kind::ALL.into_iter().filter(|k| !k.is_opt_in()) {
+            assert!(defaults.enabled(kind.key()), "{kind:?}");
+        }
+        let mut on = defaults.clone();
+        on.events.insert(Kind::CriticalFinding.key().into(), true);
+        let sinks = route(Kind::CriticalFinding, &on, false);
+        assert!(sinks.in_app && sinks.system && sinks.bounce);
+        // Saved as off, or with the master switch off: nothing fires.
+        on.events.insert(Kind::CriticalFinding.key().into(), false);
+        assert_eq!(route(Kind::CriticalFinding, &on, false), none);
+        on.events.insert(Kind::CriticalFinding.key().into(), true);
+        on.master = false;
+        assert_eq!(route(Kind::CriticalFinding, &on, false), none);
     }
 }
