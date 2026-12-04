@@ -193,6 +193,34 @@
         "model": "claude-sonnet-5",
         "totalTokens": 48200,
         "costUsd": 0.21
+      },
+      {
+        "toolUseId": "toolu_fake2",
+        "agentId": "agent-fake2",
+        "agentType": "dcv2:pr-reviewer",
+        "description": "PR1 review",
+        "status": "completed",
+        "background": true,
+        "startedMs": 1783000002000,
+        "finishedMs": 1783000094000,
+        "parent": null,
+        "model": "claude-opus-5-5",
+        "totalTokens": 31500,
+        "costUsd": 0.64
+      },
+      {
+        "toolUseId": "toolu_fake3",
+        "agentId": "agent-fake3",
+        "agentType": "dcv2:memory-updater",
+        "description": "Memory update",
+        "status": "completed",
+        "background": false,
+        "startedMs": 1783000100000,
+        "finishedMs": 1783000131000,
+        "parent": null,
+        "model": "claude-haiku-5-5",
+        "totalTokens": 6400,
+        "costUsd": 0.01
       }
     ],
     "usage": {
@@ -252,9 +280,16 @@
       { "seq": 2, "atMs": 1783000001000, "event": "SubagentStart", "agentId": "fake-agent-1", "agentType": "dcv2:implementer", "toolName": null, "toolUseId": null, "severity": "info" },
       { "seq": 3, "atMs": 1783000002000, "event": "PreToolUse", "agentId": "fake-agent-1", "agentType": "dcv2:implementer", "toolName": "Read", "toolUseId": "toolu_fake_1", "severity": "info" },
       { "seq": 4, "atMs": 1783000003000, "event": "PostToolUseFailure", "agentId": "fake-agent-1", "agentType": "dcv2:implementer", "toolName": "Bash", "toolUseId": "toolu_fake_2", "severity": "critical" },
-      { "seq": 5, "atMs": 1783000004000, "event": "PermissionRequest", "agentId": null, "agentType": null, "toolName": "Bash", "toolUseId": null, "severity": "warning" }
+      { "seq": 5, "atMs": 1783000004000, "event": "PermissionRequest", "agentId": null, "agentType": null, "toolName": "Bash", "toolUseId": null, "severity": "warning" },
+      { "seq": 6, "atMs": 1783000005000, "event": "SubagentStart", "agentId": "agent-fake2", "agentType": "dcv2:pr-reviewer", "toolName": null, "toolUseId": null, "severity": "info" },
+      { "seq": 7, "atMs": 1783000060000, "event": "PostToolUse", "agentId": "agent-fake2", "agentType": "dcv2:pr-reviewer", "toolName": "Bash", "toolUseId": "toolu_fake_3", "severity": "passed" },
+      { "seq": 8, "atMs": 1783000094000, "event": "SubagentStop", "agentId": "agent-fake2", "agentType": "dcv2:pr-reviewer", "toolName": null, "toolUseId": null, "severity": "passed" },
+      { "seq": 9, "atMs": 1783000095000, "event": "StopFailure", "agentId": null, "agentType": null, "toolName": null, "toolUseId": null, "severity": "critical" },
+      { "seq": 10, "atMs": 1783000100000, "event": "SubagentStart", "agentId": "agent-fake3", "agentType": "dcv2:memory-updater", "toolName": null, "toolUseId": null, "severity": "info" },
+      { "seq": 11, "atMs": 1783000120000, "event": "Notification", "agentId": null, "agentType": null, "toolName": null, "toolUseId": null, "severity": "warning" },
+      { "seq": 12, "atMs": 1783000131000, "event": "SubagentStop", "agentId": "agent-fake3", "agentType": "dcv2:memory-updater", "toolName": null, "toolUseId": null, "severity": "passed" }
     ],
-    "lastSeq": 5,
+    "lastSeq": 12,
     "gap": false
   }
 }
