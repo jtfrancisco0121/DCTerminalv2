@@ -116,6 +116,9 @@ body,
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --dur-fast: 120ms;
   --dur-spin: 900ms;
+  /* The Swarm graph's loops: the dash along a handoff edge, and a working node's pulse. */
+  --dur-flow: 600ms;
+  --dur-pulse: 1600ms;
 }
 
 :root[data-theme="github-dark"] {
@@ -3464,7 +3467,7 @@ body,
   stroke: var(--accent);
   stroke-width: 2;
   stroke-dasharray: 6 6;
-  animation: swarm-dash 0.6s linear infinite;
+  animation: swarm-dash var(--dur-flow) linear infinite;
 }
 
 @keyframes swarm-dash {
@@ -3547,7 +3550,7 @@ body,
   border-radius: inherit;
   border: 2px solid var(--node-ring);
   opacity: 0;
-  animation: swarm-pulse 1.6s ease-out infinite;
+  animation: swarm-pulse var(--dur-pulse) ease-out infinite;
   pointer-events: none;
 }
 

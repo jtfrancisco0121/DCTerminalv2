@@ -17,6 +17,8 @@ describe("motion", () => {
     expect(root?.body).toMatch(/--ease: cubic-bezier\(/);
     expect(root?.body).toMatch(/--dur-fast: 120ms;/);
     expect(root?.body).toMatch(/--dur-spin: 900ms;/);
+    expect(root?.body).toMatch(/--dur-flow: 600ms;/);
+    expect(root?.body).toMatch(/--dur-pulse: 1600ms;/);
   });
 
   it("disables transitions and animations for reduced motion", () => {
@@ -48,11 +50,14 @@ describe("motion", () => {
     }
   });
 
-  it("animations use the fast duration, the spinner its own", () => {
+  it("animations use the fast duration, the spinner and the Swarm graph's loops their own", () => {
+    // Looping animations, by selector, with their own duration token; everything else is fast.
+    const loops = { ".icon-spin": "var(--dur-spin)", ".swarm-edge-flow": "var(--dur-flow)", ".swarm-node-glow::after": "var(--dur-pulse)" };
     const animations = declared("animation").filter(({ value }) => !value.startsWith("none"));
     expect(animations.length).toBeGreaterThan(0);
+    for (const selector of Object.keys(loops)) expect(animations.map((a) => a.selector), selector).toContain(selector);
     for (const { selector, value } of animations) {
-      const want = selector === ".icon-spin" ? "var(--dur-spin)" : "var(--dur-fast)";
+      const want = loops[selector] ?? "var(--dur-fast)";
       expect(value, selector).toContain(want);
       expect(value.replace(/var\(--[a-z-]+\)/g, ""), selector).not.toMatch(/\d+m?s/);
     }
