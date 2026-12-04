@@ -3543,7 +3543,7 @@ body,
 .swarm-node-glow::after {
   content: "";
   position: absolute;
-  inset: -4px;
+  inset: -0.25rem;
   border-radius: inherit;
   border: 2px solid var(--node-ring);
   opacity: 0;
