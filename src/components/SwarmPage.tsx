@@ -254,7 +254,7 @@ export function SwarmPage({ tabId, label, runDir, configDir, notify = null, onNo
         <span className="hint">
           {notify && !notify.master
             ? "Notifications are off in Settings."
-            : "A failed tool or a failed agent in any tab: the agent and the kind of finding, never its task or messages."}
+            : "For a failed agent in any tab (a failed tool shows in the log only): the agent and what happened, never its task or messages."}
         </span>
       </div>
 

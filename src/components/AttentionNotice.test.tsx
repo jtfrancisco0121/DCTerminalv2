@@ -90,13 +90,13 @@ describe("AttentionNotices", () => {
     emit.mockClear();
     render(<AttentionNotices />);
     await act(async () => {});
-    await send({ kind: "critical-finding", tabId: "t9", windowLabel: "main", runId: null, text: "dcv2: implementer: a tool failed", seq: 12 });
+    await send({ kind: "critical-finding", tabId: "t9", windowLabel: "main", runId: null, text: "dcv2: implementer: the agent failed", seq: 12 });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Show in Swarm" }));
     });
     expect(focusTab).toHaveBeenCalledWith("t9");
     expect(emit).toHaveBeenCalledWith("swarm-focus", { tabId: "t9", seq: 12 });
-    expect(screen.queryByText("dcv2: implementer: a tool failed")).toBeNull();
+    expect(screen.queryByText("dcv2: implementer: the agent failed")).toBeNull();
     // Other kinds have no such button.
     await send(event(2));
     expect(screen.queryByRole("button", { name: "Show in Swarm" })).toBeNull();

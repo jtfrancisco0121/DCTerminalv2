@@ -86,17 +86,14 @@ pub struct HookEvent {
     pub severity: Severity,
 }
 
-/// dcv2-009: the kind of finding of a critical event (`tool-failed`, `agent-failed`); None for a warning, an info
-/// or a passed event: those never alert.
+/// dcv2-009: the kind of finding of a critical event that alerts. Only a failed agent (`StopFailure` →
+/// `agent-failed`) does, by the owner's decision; a failed tool stays critical in the log but never alerts, and a
+/// warning, an info or a passed event never does.
 pub fn critical_finding(event: &HookEvent) -> Option<&'static str> {
     if event.severity != Severity::Critical {
         return None;
     }
-    Some(match event.event.as_str() {
-        "PostToolUseFailure" => "tool-failed",
-        "StopFailure" => "agent-failed",
-        _ => "critical",
-    })
+    (event.event == "StopFailure").then_some("agent-failed")
 }
 
 /// One critical event of a tab, as the attention detector sees it: no tool input, prompt or message.
@@ -486,7 +483,9 @@ mod tests {
             assert!(ring.push(event, i as u64));
         }
         let feed = ring.since(None);
-        // Warning, info and passed events have no finding.
+        // Warning, info and passed events have no finding; nor has a failed tool, critical as it is (dcv2-009).
+        assert_eq!(feed.events[5].severity, Severity::Critical);
+        assert_eq!(critical_finding(&feed.events[5]), None);
         for e in &feed.events[..5] {
             assert_ne!(e.severity, Severity::Critical, "{}", e.event);
             assert_eq!(critical_finding(e), None, "{}", e.event);
@@ -494,24 +493,17 @@ mod tests {
         for severity in [Severity::Warning, Severity::Info, Severity::Passed] {
             let e = HookEvent {
                 severity,
-                ..feed.events[5].clone()
+                ..feed.events[6].clone()
             };
             assert_eq!(critical_finding(&e), None, "{severity:?}");
         }
         assert_eq!(
             ring.criticals(),
-            vec![
-                CriticalFact {
-                    seq: 6,
-                    finding: "tool-failed",
-                    agent_type: Some("dcv2:implementer".into())
-                },
-                CriticalFact {
-                    seq: 7,
-                    finding: "agent-failed",
-                    agent_type: None
-                },
-            ]
+            vec![CriticalFact {
+                seq: 7,
+                finding: "agent-failed",
+                agent_type: None
+            },]
         );
     }
 }

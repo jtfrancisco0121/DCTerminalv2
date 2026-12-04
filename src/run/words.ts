@@ -163,7 +163,7 @@ export const ATTENTION_KINDS: ReadonlyArray<{ key: string; label: string }> = [
   { key: "batch-ready", label: "Every run of a batch is ready to ship" },
   { key: "wave-ready", label: "An epic's next wave is ready to start" },
   { key: "eval-finished", label: "Every run of an eval group has finished" },
-  { key: "critical-finding", label: "An agent hit a critical finding (a failed tool or agent)" },
+  { key: "critical-finding", label: "An agent failed (critical finding)" },
 ];
 
 /** Kinds that are off until the person turns them on (attention.rs `Kind::is_opt_in`). */

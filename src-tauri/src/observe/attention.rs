@@ -81,7 +81,7 @@ pub enum Kind {
     EvalFinished,
     /// A run tab made while the app runs whose terminal never started (the subject is the tab id).
     NotStarted,
-    /// dcv2-009: a critical Swarm event of a tab (a failed tool, a failed agent). Opt-in: off unless the person
+    /// dcv2-009: a failed agent of a tab (a `StopFailure` in its Swarm ring). Opt-in: off unless the person
     /// turned it on. The subject is the tab id; the detail is `<seq>:<finding>:<agent label>`.
     CriticalFinding,
 }
@@ -197,7 +197,6 @@ impl Event {
             Kind::CriticalFinding => {
                 let (_, finding, agent) = critical_detail(detail);
                 let words = match finding {
-                    "tool-failed" => "a tool failed",
                     "agent-failed" => "the agent failed",
                     _ => "critical finding",
                 };
@@ -1868,7 +1867,7 @@ mod tests {
         t.waiting_since_ms = Some(7);
         t.criticals = vec![crate::observe::swarm::CriticalFact {
             seq: 1,
-            finding: "tool-failed",
+            finding: "agent-failed",
             agent_type: None,
         }];
         let mut r = run("r-1");
@@ -2264,14 +2263,14 @@ mod tests {
         let mut d = Detector::default();
         // What the ring had at app start is seeded, never announced.
         let mut a = tab("a");
-        a.criticals = vec![critical(3, "tool-failed", None)];
+        a.criticals = vec![critical(3, "agent-failed", None)];
         assert!(d.diff(observed(vec![a.clone()], vec![]), T).is_empty());
         assert!(d
             .diff(observed(vec![a.clone()], vec![]), T + 2_000)
             .is_empty());
 
         a.criticals
-            .push(critical(9, "tool-failed", Some("dcv2:implementer")));
+            .push(critical(9, "agent-failed", Some("dcv2:implementer")));
         a.criticals.push(critical(10, "agent-failed", None));
         let fired = d.diff(observed(vec![a.clone()], vec![]), T + 4_000);
         assert_eq!(
@@ -2282,7 +2281,7 @@ mod tests {
         assert_eq!(fired[0].critical_seq(), Some(9));
         assert_eq!(fired[1].critical_seq(), Some(10));
         // The words: the agent's label and the kind of finding only.
-        assert_eq!(fired[0].text(), "dcv2: dcv2:implementer: a tool failed");
+        assert_eq!(fired[0].text(), "dcv2: dcv2:implementer: the agent failed");
         assert_eq!(fired[1].text(), "dcv2: Claude · a: the agent failed");
         assert_eq!(
             crate::observe::notify::AttentionPayload::of(&fired[0]).seq,
@@ -2323,7 +2322,7 @@ mod tests {
             tab_label: Some("Claude · t1".into()),
             run_id: None,
             run_dir: None,
-            detail: Some("7:tool-failed:dcv2:implementer".into()),
+            detail: Some("7:agent-failed:dcv2:implementer".into()),
         };
         let fake = FakeNotifier::default();
         // Notified in the background: the click lands in the tab, on the Swarm page, at that event.
@@ -2389,26 +2388,40 @@ mod tests {
     }
 
     #[test]
-    fn real_2_1_326_tool_failure_alerts() {
+    fn real_2_1_326_tool_failure_does_not_alert() {
         let payloads = real_tool_failure();
         assert_eq!(payloads.len(), 3);
         let mut d = Detector::default();
         d.diff(observed(vec![tab("a")], vec![]), T);
-        let (_server, a) = ingest(&payloads);
+        let (server, a) = ingest(&payloads);
+        // The owner's call (dcv2-009): a failed tool shows in the Swarm log, critical, but never alerts.
+        assert!(a.criticals.is_empty());
         let fired = d.diff(observed(vec![a.clone()], vec![]), T + 2_000);
-        assert_eq!(
-            kinds(&fired),
-            [Kind::CriticalFinding, Kind::CriticalFinding]
-        );
-        let texts: Vec<String> = fired.iter().map(Event::text).collect();
-        assert_eq!(
-            texts,
-            [
-                "dcv2: Claude · a: a tool failed",
-                "dcv2: general-purpose: a tool failed",
-            ]
-        );
-        // Never the tool's input or its error, in the words or the in-app payload.
+        assert!(fired.is_empty(), "{fired:?}");
+        let failures: Vec<_> = server
+            .events_since("a", None)
+            .events
+            .into_iter()
+            .filter(|e| e.event == "PostToolUseFailure")
+            .collect();
+        assert_eq!(failures.len(), 2);
+        assert!(failures
+            .iter()
+            .all(|e| e.severity == crate::observe::swarm::Severity::Critical));
+        // The same capture with the main session's stop turned into a StopFailure does alert: still never the
+        // tool's input or its error, in the words or the in-app payload.
+        let mut stopped = payloads.clone();
+        stopped.push(serde_json::json!({
+            "session_id": payloads[1]["session_id"],
+            "hook_event_name": "StopFailure",
+            "error": payloads[1]["error"],
+        }));
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        let (_server, a) = ingest(&stopped);
+        let fired = d.diff(observed(vec![a.clone()], vec![]), T + 2_000);
+        assert_eq!(kinds(&fired), [Kind::CriticalFinding]);
+        assert_eq!(fired[0].text(), "dcv2: Claude · a: the agent failed");
         for event in &fired {
             let payload =
                 serde_json::to_string(&crate::observe::notify::AttentionPayload::of(event))
@@ -2424,7 +2437,7 @@ mod tests {
                 assert!(!payload.contains(secret), "{secret}");
             }
         }
-        // One alert per failure: reading the same ring again fires nothing.
+        // One alert per failed agent: reading the same ring again fires nothing.
         assert!(d.diff(observed(vec![a], vec![]), T + 600_000).is_empty());
     }
 
@@ -2450,5 +2463,27 @@ mod tests {
         assert!(failures
             .iter()
             .all(|e| e.severity == crate::observe::swarm::Severity::Info));
+    }
+
+    #[test]
+    fn failed_tool_does_not_alert() {
+        // A failed tool, from the main session or a sub-agent, through the real ingest path: no alert.
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        let (_server, a) = ingest(&[
+            serde_json::json!({"session_id": "s", "hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "is_interrupt": false}),
+            serde_json::json!({"session_id": "s", "hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "agent_id": "a1", "agent_type": "dcv2:implementer"}),
+        ]);
+        assert!(a.criticals.is_empty());
+        assert!(d.diff(observed(vec![a], vec![]), T + 2_000).is_empty());
+        // A failed agent in the same tab does.
+        let (_server, b) =
+            ingest(&[serde_json::json!({"session_id": "s", "hook_event_name": "StopFailure"})]);
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        assert_eq!(
+            kinds(&d.diff(observed(vec![b], vec![]), T + 2_000)),
+            [Kind::CriticalFinding]
+        );
     }
 }
