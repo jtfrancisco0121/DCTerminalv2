@@ -17,6 +17,7 @@ pub mod hooks;
 pub mod notify;
 pub mod price;
 pub mod push;
+pub mod swarm;
 // The tailer moved to `flight::tail`; the old path keeps working.
 pub use crate::flight::tail;
 pub mod transcript;
@@ -191,6 +192,9 @@ pub fn observe(
         subagents: tracker.subagents(),
         ..Default::default()
     };
+    if let Some(hook) = hook {
+        swarm::end_stopped(&mut out.subagents, &hook.stopped_agents);
+    }
     let at = |ms: u64| std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms);
     let mut input = watchdog::WatchInput {
         transcript_written: tracker.last_write,
@@ -321,6 +325,23 @@ impl ObserveState {
                 }
             }
         }
+    }
+}
+
+/// The tab's recent agent-relevant hook events newer than `since_seq`
+/// (Swarm S2): the live feed of the Swarm page. Pass the answer's
+/// `lastSeq` back as the next `sinceSeq`; `gap` says events were dropped
+/// in between, or the cursor was stale. An unknown tab (or no listener)
+/// answers an empty feed with `lastSeq` 0.
+#[tauri::command]
+pub fn swarm_tab(
+    state: tauri::State<ObserveState>,
+    tab_id: String,
+    since_seq: Option<u64>,
+) -> swarm::SwarmFeed {
+    match &state.hooks {
+        Some(hooks) => hooks.events_since(&tab_id, since_seq),
+        None => swarm::SwarmFeed::unknown(since_seq),
     }
 }
 
@@ -494,6 +515,83 @@ mod tests {
     use crate::test_support::TempDir;
     use serde_json::json;
     use std::time::{Duration, SystemTime};
+
+    /// dcv2-003 gap: a background agent spawned by a sub-agent gets its
+    /// completion notice as text in its spawner's log, which is never read
+    /// as a notification. Its SubagentStop hook ends it instead.
+    #[test]
+    fn nested_background_subagent_stops_on_subagentstop() {
+        let mut tracker = transcript::SessionTracker::default();
+        let spawn = |id: &str, background: bool| {
+            json!({"type": "assistant", "timestamp": "2026-12-05T10:00:00Z",
+                "message": {"content": [{"type": "tool_use", "name": "Agent", "id": id,
+                    "input": {"subagent_type": "general-purpose", "description": "d",
+                        "run_in_background": background}}]}})
+        };
+        let result = |id: &str, agent: &str, status: &str| {
+            json!({"type": "user", "timestamp": "2026-12-05T10:00:01Z",
+                "toolUseResult": {"agentId": agent, "status": status},
+                "message": {"content": [{"type": "tool_result", "tool_use_id": id}]}})
+        };
+        // The main session runs a1 in the foreground; a1 starts a2 in the background.
+        tracker.take_line(&spawn("toolu_a1", false), None);
+        tracker.take_line(&result("toolu_a1", "a1", "async_launched"), None);
+        tracker.take_line(&spawn("toolu_a2", true), Some("a1"));
+        tracker.take_line(&result("toolu_a2", "a2", "async_launched"), Some("a1"));
+        // a2's notice arrives in a1's log as text: not read.
+        tracker.take_line(
+            &json!({"type": "user", "message": {"content":
+                "<task-notification>\n<tool-use-id>toolu_a2</tool-use-id>\n<status>completed</status>\n</task-notification>"}}),
+            Some("a1"),
+        );
+        let status = |out: &TabObservation, agent: &str| {
+            let sub = out
+                .subagents
+                .iter()
+                .find(|s| s.agent_id.as_deref() == Some(agent))
+                .expect(agent)
+                .clone();
+            (sub.status, sub.finished_ms)
+        };
+        let now = SystemTime::now();
+        let mut hook = hooks::TabHookState::default();
+        hook.apply(
+            &json!({"hook_event_name": "SubagentStart", "agent_id": "a2"}),
+            10,
+        );
+        let out = observe(&mut tracker, None, Some(&hook), 10, now);
+        assert_eq!(status(&out, "a2"), ("running".into(), None));
+        // Another agent's stop leaves a2 running.
+        hook.apply(
+            &json!({"hook_event_name": "SubagentStop", "agent_id": "zz"}),
+            20,
+        );
+        let out = observe(&mut tracker, None, Some(&hook), 10, now);
+        assert_eq!(status(&out, "a2"), ("running".into(), None));
+        // Its own stop: done, at the stop's time.
+        let stop = forward::reduce(&json!({"hook_event_name": "SubagentStop",
+            "session_id": "s", "agent_id": "a2", "agent_type": "general-purpose",
+            "last_assistant_message": "x", "background_tasks": []}));
+        hook.apply(&stop, 1_764_928_830_000);
+        let out = observe(&mut tracker, None, Some(&hook), 10, now);
+        assert_eq!(
+            status(&out, "a2"),
+            ("completed".into(), Some(1_764_928_830_000))
+        );
+        // The tracker itself is unchanged: a later real notice still wins.
+        assert_eq!(
+            tracker
+                .subagents()
+                .iter()
+                .find(|s| s.agent_id.as_deref() == Some("a2"))
+                .unwrap()
+                .status,
+            "running"
+        );
+        // Without hook state nothing changes.
+        let out = observe(&mut tracker, None, None, 10, now);
+        assert_eq!(status(&out, "a2").0, "running");
+    }
 
     #[test]
     fn forgetting_tabs_drops_their_token_state_and_tracker() {

@@ -106,8 +106,29 @@ export type ClaudeVersionStatus = {
   selftestWanted: boolean;
 };
 
+/** How a Swarm event reads: fail/error → critical, blocked/stall → warning, pass/ok → passed, the rest → info. */
+export type Severity = "critical" | "warning" | "passed" | "info";
+
+/** One kept hook event of a tab (Swarm S2): no prompt, tool input or output, or answer. */
+export type HookEvent = {
+  /** Increases by one per kept event of the tab. */
+  seq: number;
+  atMs: number;
+  event: string;
+  agentId: string | null;
+  agentType: string | null;
+  toolName: string | null;
+  toolUseId: string | null;
+  severity: Severity;
+};
+
+/** `swarm_tab`: the events after `sinceSeq`; pass `lastSeq` back next time. `gap`: some were dropped in between, or `sinceSeq` was stale (then every kept event comes back). An unknown tab answers `lastSeq` 0. */
+export type SwarmFeed = { events: HookEvent[]; lastSeq: number; gap: boolean };
+
 export const observeTab = (tabId: string) => invoke<TabObservation>("observe_tab", { tabId });
 export const observeTabs = () => invoke<Record<string, TabHookState>>("observe_tabs");
+export const swarmTab = (tabId: string, sinceSeq?: number) =>
+  invoke<SwarmFeed>("swarm_tab", { tabId, sinceSeq: sinceSeq ?? null });
 /** Types `continue from status.json` + Enter into the tab. Only on a click. */
 export const nudgeTab = (tabId: string) => invoke<void>("nudge_tab", { tabId });
 export const claudeVersionStatus = (windowId: string) => invoke<ClaudeVersionStatus>("claude_version_status", { windowId });

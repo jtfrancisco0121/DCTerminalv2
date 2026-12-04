@@ -998,6 +998,29 @@ fn table() -> BTreeMap<&'static str, Sample> {
         ]),
     );
     t.insert(
+        "swarm_tab",
+        of(crate::observe::swarm::SwarmFeed {
+            events: vec![crate::observe::swarm::HookEvent {
+                seq: 1,
+                at_ms: 1,
+                event: "PreToolUse".into(),
+                agent_id: Some("a".into()),
+                agent_type: Some("dcv2:implementer".into()),
+                tool_name: Some("Read".into()),
+                tool_use_id: Some("t".into()),
+                severity: crate::observe::swarm::Severity::Info,
+            }],
+            last_seq: 1,
+            gap: false,
+        })
+        .nullable(&[
+            "events[].agentId",
+            "events[].agentType",
+            "events[].toolName",
+            "events[].toolUseId",
+        ]),
+    );
+    t.insert(
         "observe_tabs",
         of(BTreeMap::from([(
             "tab_1".to_string(),

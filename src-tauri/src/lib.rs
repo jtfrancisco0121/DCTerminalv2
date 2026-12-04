@@ -273,6 +273,7 @@ pub fn run() {
             import_dev::import_from_dev_app,
             observe::observe_tab,
             observe::observe_tabs,
+            observe::swarm_tab,
             observe::nudge_tab,
             observe::claude_version_status,
             observe::run_claude_selftest,

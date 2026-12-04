@@ -245,5 +245,16 @@
       "/abs/ws"
     ],
     "defaultBranchRepos": []
+  },
+  "swarm_tab": {
+    "events": [
+      { "seq": 1, "atMs": 1783000000000, "event": "UserPromptSubmit", "agentId": null, "agentType": null, "toolName": null, "toolUseId": null, "severity": "info" },
+      { "seq": 2, "atMs": 1783000001000, "event": "SubagentStart", "agentId": "fake-agent-1", "agentType": "dcv2:implementer", "toolName": null, "toolUseId": null, "severity": "info" },
+      { "seq": 3, "atMs": 1783000002000, "event": "PreToolUse", "agentId": "fake-agent-1", "agentType": "dcv2:implementer", "toolName": "Read", "toolUseId": "toolu_fake_1", "severity": "info" },
+      { "seq": 4, "atMs": 1783000003000, "event": "PostToolUseFailure", "agentId": "fake-agent-1", "agentType": "dcv2:implementer", "toolName": "Bash", "toolUseId": "toolu_fake_2", "severity": "critical" },
+      { "seq": 5, "atMs": 1783000004000, "event": "PermissionRequest", "agentId": null, "agentType": null, "toolName": "Bash", "toolUseId": null, "severity": "warning" }
+    ],
+    "lastSeq": 5,
+    "gap": false
   }
 }

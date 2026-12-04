@@ -3151,6 +3151,53 @@
     },
     "type": "object"
   },
+  "swarm_tab": {
+    "fields": {
+      "events": {
+        "items": {
+          "fields": {
+            "agentId": {
+              "nullable": true,
+              "type": "string"
+            },
+            "agentType": {
+              "nullable": true,
+              "type": "string"
+            },
+            "atMs": {
+              "type": "number"
+            },
+            "event": {
+              "type": "string"
+            },
+            "seq": {
+              "type": "number"
+            },
+            "severity": {
+              "type": "string"
+            },
+            "toolName": {
+              "nullable": true,
+              "type": "string"
+            },
+            "toolUseId": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "gap": {
+        "type": "boolean"
+      },
+      "lastSeq": {
+        "type": "number"
+      }
+    },
+    "type": "object"
+  },
   "take_run_link": {
     "fields": {
       "error": {
