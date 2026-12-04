@@ -16,6 +16,10 @@
 //!   end comes as a `<task-notification>` (queued, then a user message)
 //!   with `<tool-use-id>` and `<status>`. A foreground result's own `usage`
 //!   is not counted (the sub-agent's file has it).
+//! - Nested sub-agents (checked on 2.1.326): a sub-agent's own spawn and its
+//!   result line are in that sub-agent's file, and the nested agent's log sits
+//!   beside it in the same `subagents/` folder (`spawnDepth` 2 in its meta), so
+//!   the spawner's agent id is the nested one's `parent`.
 
 use super::price::{context_window, Tokens};
 use super::tail::JsonlTail;
@@ -60,6 +64,14 @@ pub struct SubagentInfo {
     pub background: bool,
     pub started_ms: Option<i64>,
     pub finished_ms: Option<i64>,
+    /// The spawner's agent id; None when the main session spawned it.
+    pub parent: Option<String>,
+    /// The model of the agent's latest message; None before its first one.
+    pub model: Option<String>,
+    /// All tokens of the agent's messages (input, output and cache).
+    pub total_tokens: u64,
+    /// USD estimate, as `cost_by_agent`; None when a model has no price (or no messages yet).
+    pub cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -218,7 +230,7 @@ impl SessionTracker {
         let at_ms = line["timestamp"].as_str().and_then(parse_time_ms);
         match line["type"].as_str() {
             Some("assistant") => self.take_assistant(line, agent, at_ms),
-            Some("user") if agent.is_none() => self.take_user(line, at_ms),
+            Some("user") => self.take_user(line, agent, at_ms),
             Some("queue-operation") if agent.is_none() => {
                 if let Some(text) = line["content"].as_str() {
                     self.take_notification(text, at_ms);
@@ -263,9 +275,7 @@ impl SessionTracker {
                 }
             }
         }
-        if agent.is_some() {
-            return;
-        }
+        // A sub-agent can spawn its own (its file has the spawn and the result).
         for block in message["content"].as_array().into_iter().flatten() {
             let name = block["name"].as_str();
             if block["type"] == "tool_use" && matches!(name, Some("Agent") | Some("Task")) {
@@ -287,15 +297,24 @@ impl SessionTracker {
                         background: input["run_in_background"].as_bool().unwrap_or(false),
                         started_ms: at_ms,
                         finished_ms: None,
+                        parent: agent.map(str::to_string),
+                        model: None,
+                        total_tokens: 0,
+                        cost_usd: None,
                     });
             }
         }
     }
 
-    fn take_user(&mut self, line: &Value, at_ms: Option<i64>) {
+    /// `agent`: the sub-agent whose file it is from. A sub-agent's text (its
+    /// prompt may quote anything) is never read as a notification; only its
+    /// tool results (a nested spawn's result) are.
+    fn take_user(&mut self, line: &Value, agent: Option<&str>, at_ms: Option<i64>) {
         let content = &line["message"]["content"];
         if let Some(text) = content.as_str() {
-            self.take_notification(text, at_ms);
+            if agent.is_none() {
+                self.take_notification(text, at_ms);
+            }
             return;
         }
         let result = &line["toolUseResult"];
@@ -344,8 +363,28 @@ impl SessionTracker {
         }
     }
 
+    /// The sub-agents, each with its model, tokens and cost from its own messages.
     pub fn subagents(&self) -> Vec<SubagentInfo> {
-        let mut list: Vec<_> = self.subagents.values().cloned().collect();
+        let costs = self.cost_by_agent();
+        let mut list: Vec<_> = self
+            .subagents
+            .values()
+            .cloned()
+            .map(|mut info| {
+                if info.agent_id.is_some() {
+                    let mut latest: Option<&UsageRecord> = None;
+                    for record in self.records.iter().filter(|r| r.agent_id == info.agent_id) {
+                        info.total_tokens += record.tokens.total();
+                        if latest.is_none_or(|l| record.at_ms >= l.at_ms) {
+                            latest = Some(record);
+                        }
+                    }
+                    info.model = latest.map(|r| r.model.clone());
+                    info.cost_usd = costs.get(&info.agent_id).copied().flatten();
+                }
+                info
+            })
+            .collect();
         list.sort_by_key(|s| s.started_ms.unwrap_or(i64::MAX));
         list
     }
@@ -619,6 +658,193 @@ mod tests {
         assert!(!context.warn && context.used > 0);
     }
 
+    /// dcv2-003 (S1): each sub-agent row carries its model, tokens and cost,
+    /// the same numbers `cost_by_agent` gives for that agent.
+    #[test]
+    fn subagent_info_has_model_tokens_cost() {
+        let dir = TempDir::new("transcript_subagent_numbers");
+        let sid = "e20f332a-71c8-464c-ab47-da521d623152";
+        let file = recorded_session_of(&dir, &fixture_root_2_1_326(), sid);
+        let mut tracker = SessionTracker::for_file(file);
+        tracker.poll();
+        let subs = tracker.subagents();
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        let sub = &subs[0];
+        let id = sub.agent_id.clone();
+        assert_eq!(sub.model.as_deref(), Some("claude-haiku-5-5"));
+        let expected_tokens: u64 = tracker
+            .records
+            .iter()
+            .filter(|r| r.agent_id == id)
+            .map(|r| r.tokens.total())
+            .sum();
+        assert!(expected_tokens > 0);
+        assert_eq!(sub.total_tokens, expected_tokens);
+        let expected_cost = tracker.cost_by_agent()[&id].unwrap();
+        assert!(expected_cost > 0.0);
+        assert_eq!(sub.cost_usd, Some(expected_cost));
+        assert_eq!(sub.parent, None, "spawned by the main session");
+        let json = serde_json::to_value(sub).unwrap();
+        for key in ["model", "totalTokens", "costUsd", "parent"] {
+            assert!(json.get(key).is_some(), "{key} in {json}");
+        }
+    }
+
+    #[test]
+    fn subagent_cost_none_when_model_unpriced() {
+        let mut t = SessionTracker::default();
+        t.take_line(
+            &json!({"type": "assistant", "timestamp": "2026-10-22T10:00:00Z", "message": {
+            "id": "m1", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Agent",
+            "input": {"subagent_type": "Explore", "description": "Look", "prompt": "x"}}]}}),
+            None,
+        );
+        t.take_line(
+            &json!({"type": "user", "toolUseResult": {"agentId": "a1", "status": "completed"},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1"}]}}),
+            None,
+        );
+        let mut line = assistant("s1", "2026-10-22T10:01:00Z", 30, 12);
+        line["message"]["model"] = json!("some-new-model");
+        t.take_line(&line, Some("a1"));
+        let sub = &t.subagents()[0];
+        assert_eq!(sub.model.as_deref(), Some("some-new-model"));
+        assert_eq!(sub.total_tokens, 42, "tokens still counted");
+        assert_eq!(sub.cost_usd, None, "never a guessed price");
+        // A priced agent beside it keeps its cost.
+        t.take_line(&assistant("s2", "2026-10-22T10:02:00Z", 10, 0), Some("a1"));
+        assert_eq!(
+            t.subagents()[0].cost_usd,
+            None,
+            "one unpriced message is enough"
+        );
+        assert_eq!(t.subagents()[0].total_tokens, 52);
+        // A spawned agent with no messages yet has no model, no tokens, no cost.
+        t.take_line(
+            &json!({"type": "assistant", "timestamp": "2026-10-22T10:03:00Z", "message": {
+            "id": "m2", "content": [{"type": "tool_use", "id": "toolu_2", "name": "Agent",
+            "input": {"subagent_type": "Explore", "description": "Wait", "prompt": "x"}}]}}),
+            None,
+        );
+        let fresh = t
+            .subagents()
+            .into_iter()
+            .find(|s| s.tool_use_id == "toolu_2")
+            .unwrap();
+        assert_eq!(
+            (fresh.model, fresh.total_tokens, fresh.cost_usd),
+            (None, 0, None)
+        );
+        // A priced sibling keeps its own cost.
+        t.take_line(
+            &json!({"type": "user", "toolUseResult": {"agentId": "a2", "status": "completed"},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_2"}]}}),
+            None,
+        );
+        t.take_line(&assistant("s3", "2026-10-22T10:04:00Z", 10, 5), Some("a2"));
+        let sibling = t
+            .subagents()
+            .into_iter()
+            .find(|s| s.tool_use_id == "toolu_2")
+            .unwrap();
+        assert!(sibling.cost_usd.is_some_and(|c| c > 0.0), "{sibling:?}");
+        assert_eq!(t.cost_by_agent()[&Some("a2".to_string())], sibling.cost_usd);
+    }
+
+    /// A sub-agent's prompt that quotes a task-notification is text, not an
+    /// event: only tool results are read from a sub-agent's user lines.
+    #[test]
+    fn subagent_quoted_task_notification_changes_no_status() {
+        let mut t = SessionTracker::default();
+        for (id, tool) in [("m1", "toolu_1"), ("m2", "toolu_2")] {
+            t.take_line(
+                &json!({"type": "assistant", "timestamp": "2026-10-22T10:00:00Z", "message": {
+                "id": id, "content": [{"type": "tool_use", "id": tool, "name": "Agent",
+                "input": {"subagent_type": "Explore", "description": "d", "prompt": "x"}}]}}),
+                None,
+            );
+        }
+        t.take_line(
+            &json!({"type": "user", "toolUseResult": {"agentId": "a1", "status": "async_launched"},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1"}]}}),
+            None,
+        );
+        t.take_line(
+            &json!({"type": "user", "toolUseResult": {"agentId": "a2", "status": "completed"},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_2"}]}}),
+            None,
+        );
+        let before: Vec<(String, Option<i64>)> = t
+            .subagents()
+            .into_iter()
+            .map(|s| (s.status, s.finished_ms))
+            .collect();
+        for (tool, status) in [("toolu_1", "completed"), ("toolu_2", "failed")] {
+            let text = format!(
+                "Explain this: <task-notification>\n<tool-use-id>{tool}</tool-use-id>\n<status>{status}</status>\n</task-notification>"
+            );
+            t.take_line(
+                &json!({"type": "user", "timestamp": "2026-10-22T10:05:00Z", "isSidechain": true,
+                "message": {"role": "user", "content": text}}),
+                Some("a2"),
+            );
+        }
+        let after: Vec<(String, Option<i64>)> = t
+            .subagents()
+            .into_iter()
+            .map(|s| (s.status, s.finished_ms))
+            .collect();
+        assert_eq!(after, before);
+        assert_eq!(after[0].0, "running");
+    }
+
+    fn nested_fixture_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/nested-subagent")
+    }
+
+    #[test]
+    fn nested_subagent_has_parent() {
+        let dir = TempDir::new("transcript_nested");
+        let sid = "33333333-4444-4555-8666-777777777777";
+        let root = nested_fixture_root().join("config");
+        let file = recorded_session_of(&dir, &root, sid);
+        let mut tracker = SessionTracker::for_file(file);
+        tracker.poll();
+        let subs = tracker.subagents();
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        let outer = subs
+            .iter()
+            .find(|s| s.tool_use_id == "toolu_outer")
+            .unwrap();
+        let inner = subs
+            .iter()
+            .find(|s| s.tool_use_id == "toolu_inner")
+            .unwrap();
+        assert_eq!(outer.agent_id.as_deref(), Some("a1outer"));
+        assert_eq!(outer.parent, None);
+        assert_eq!(inner.agent_id.as_deref(), Some("a2inner"));
+        assert_eq!(inner.agent_type, "Explore");
+        assert_eq!(inner.parent.as_deref(), Some("a1outer"));
+        assert_eq!(inner.status, "completed");
+        assert_eq!(inner.model.as_deref(), Some("claude-haiku-5-5"));
+        assert_eq!(inner.total_tokens, 3500);
+        assert_eq!(outer.total_tokens, 5200);
+        // The nested spawn does not move the main session's context meter.
+        assert_eq!(tracker.context().unwrap().model, "claude-opus-5-5");
+        let names: Vec<String> = tracker
+            .summary(&[], "build")
+            .agents
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        assert_eq!(names, [ORCHESTRATOR, "implementer", "Explore"]);
+    }
+
+    #[test]
+    fn the_nested_fixture_is_clean() {
+        fixture_is_clean_from(&nested_fixture_root(), 5);
+    }
+
     fn assistant(id: &str, at: &str, input: u64, out: u64) -> Value {
         json!({"type": "assistant", "timestamp": at, "message": {"id": id, "model": "claude-opus-5-5",
             "content": [{"type": "text"}],
@@ -830,9 +1056,13 @@ mod tests {
     }
 
     fn fixture_is_clean(root: &Path) {
+        fixture_is_clean_from(root, 12);
+    }
+
+    fn fixture_is_clean_from(root: &Path, at_least: usize) {
         let mut files = Vec::new();
         fixture_files(root, &mut files);
-        assert!(files.len() >= 12, "fixtures found: {}", files.len());
+        assert!(files.len() >= at_least, "fixtures found: {}", files.len());
         let mut failures = Vec::new();
         for file in files {
             let name = file.strip_prefix(root).unwrap().display().to_string();

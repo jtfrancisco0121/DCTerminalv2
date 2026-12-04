@@ -188,7 +188,11 @@
         "status": "running",
         "background": false,
         "startedMs": 1783000000000,
-        "finishedMs": null
+        "finishedMs": null,
+        "parent": null,
+        "model": "claude-sonnet-5",
+        "totalTokens": 48200,
+        "costUsd": 0.21
       }
     ],
     "usage": {
