@@ -1956,6 +1956,10 @@
             "background": {
               "type": "boolean"
             },
+            "costUsd": {
+              "nullable": true,
+              "type": "number"
+            },
             "description": {
               "nullable": true,
               "type": "string"
@@ -1963,6 +1967,14 @@
             "finishedMs": {
               "nullable": true,
               "type": "number"
+            },
+            "model": {
+              "nullable": true,
+              "type": "string"
+            },
+            "parent": {
+              "nullable": true,
+              "type": "string"
             },
             "startedMs": {
               "nullable": true,
@@ -1973,6 +1985,9 @@
             },
             "toolUseId": {
               "type": "string"
+            },
+            "totalTokens": {
+              "type": "number"
             }
           },
           "type": "object"

@@ -634,6 +634,29 @@ mod tests {
         assert_eq!(all["hooks"]["Stop"].as_array().unwrap().len(), 2);
     }
 
+    /// dcv2-003 (S1): a plain Claude tab (no Eagle-Eye run folder) still lists
+    /// its sub-agents with their numbers, and its usage has one "session" stage.
+    #[test]
+    fn observe_tab_without_run_dir_lists_subagents() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "src/fixtures/claude-2.1.326/projects/-work-toy/e20f332a-71c8-464c-ab47-da521d623152.jsonl",
+        );
+        let mut tracker = transcript::SessionTracker::for_file(file);
+        let seen = observe(&mut tracker, None, None, 10, SystemTime::now());
+        assert!(seen.transcript_found);
+        assert_eq!(seen.subagents.len(), 1, "{:?}", seen.subagents);
+        let sub = &seen.subagents[0];
+        assert_eq!(sub.agent_type, "dcv2:plan-reviewer");
+        assert_eq!(sub.model.as_deref(), Some("claude-haiku-5-5"));
+        assert!(sub.total_tokens > 0 && sub.cost_usd.is_some());
+        let usage = seen.usage.as_ref().unwrap();
+        let stages: Vec<&str> = usage.stages.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(stages, ["session"]);
+        assert!(seen.stall.is_none(), "no run, no stall check");
+        let json = serde_json::to_value(&seen).unwrap();
+        assert_eq!(json["subagents"][0]["model"], json!("claude-haiku-5-5"));
+    }
+
     #[test]
     fn a_quiet_run_shows_a_stall_and_a_waiting_one_does_not() {
         let dir = TempDir::new("observe_run");
