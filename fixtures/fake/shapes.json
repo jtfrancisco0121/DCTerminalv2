@@ -1845,9 +1845,11 @@
                   "type": "string"
                 },
                 "from": {
+                  "nullable": true,
                   "type": "string"
                 },
                 "kind": {
+                  "nullable": true,
                   "type": "string"
                 },
                 "lane": {
@@ -1868,9 +1870,11 @@
                   "type": "string"
                 },
                 "time": {
+                  "nullable": true,
                   "type": "string"
                 },
                 "to": {
+                  "nullable": true,
                   "type": "string"
                 }
               },
@@ -1919,12 +1923,15 @@
                   "type": "number"
                 },
                 "folder": {
+                  "nullable": true,
                   "type": "string"
                 },
                 "model": {
+                  "nullable": true,
                   "type": "string"
                 },
                 "provider": {
+                  "nullable": true,
                   "type": "string"
                 },
                 "role": {
@@ -1938,6 +1945,7 @@
                   "type": "string"
                 },
                 "time": {
+                  "nullable": true,
                   "type": "string"
                 }
               },
