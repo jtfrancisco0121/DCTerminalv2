@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { focusTab } from "../bridge";
 import { reportError } from "../uiErrors";
 import { InlineNotice } from "./InlineNotice";
@@ -11,7 +11,13 @@ export type AttentionEvent = {
   windowLabel: string | null;
   runId: string | null;
   text: string;
+  /** A critical finding's Swarm event (dcv2-009). */
+  seq?: number | null;
 };
+
+/** Open a tab's Swarm page on one of its events: every window hears it, the one holding the tab opens it. */
+export const SWARM_FOCUS_EVENT = "swarm-focus";
+export type SwarmFocus = { tabId: string; seq: number };
 
 /** At most this many notices stack; the oldest goes first. */
 export const MAX_NOTICES = 3;
@@ -75,6 +81,23 @@ export function AttentionNotices({ onEvalResults }: { onEvalResults?: (group: st
                   Go to tab
                 </button>
               )}{" "}
+              {notice.kind === "critical-finding" && notice.tabId && typeof notice.seq === "number" && (
+                <>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => {
+                      const focus: SwarmFocus = { tabId: notice.tabId!, seq: notice.seq! };
+                      focusTab(focus.tabId)
+                        .then(() => emit(SWARM_FOCUS_EVENT, focus))
+                        .catch((err: unknown) => reportError("Show in Swarm", err, { notify: true }));
+                      dismiss(notice.id);
+                    }}
+                  >
+                    Show in Swarm
+                  </button>{" "}
+                </>
+              )}
               {notice.kind === "eval-finished" && notice.runId && onEvalResults && (
                 <>
                   <button

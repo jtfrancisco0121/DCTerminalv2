@@ -1,6 +1,7 @@
 /** Plain words for the run panel: stages, PR states, check results. */
 
 import { KIND, STATUS } from "../flight/types";
+import type { NotifySettings } from "../bridge";
 import type { UsageTone } from "../usage/limits";
 import type { EvalRef, LogLine, PrView, RunView } from "./api";
 
@@ -162,7 +163,16 @@ export const ATTENTION_KINDS: ReadonlyArray<{ key: string; label: string }> = [
   { key: "batch-ready", label: "Every run of a batch is ready to ship" },
   { key: "wave-ready", label: "An epic's next wave is ready to start" },
   { key: "eval-finished", label: "Every run of an eval group has finished" },
+  { key: "critical-finding", label: "An agent hit a critical finding (a failed tool or agent)" },
 ];
+
+/** Kinds that are off until the person turns them on (attention.rs `Kind::is_opt_in`). */
+export const OPT_IN_KINDS: readonly string[] = ["critical-finding"];
+
+/** Whether a kind's own switch is on: a kind missing from settings is on, an opt-in one off (settings_store.rs). */
+export function notifyKindOn(notify: NotifySettings, key: string): boolean {
+  return notify.events[key] ?? !OPT_IN_KINDS.includes(key);
+}
 
 /** The events the phone gets (src-tauri/src/observe/push.rs PUSH_KINDS). */
 export const PUSH_KINDS: ReadonlyArray<{ key: string; label: string }> = ATTENTION_KINDS.filter((kind) =>

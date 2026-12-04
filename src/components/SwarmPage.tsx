@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { setNotifySettings, type NotifySettings } from "../bridge";
 import { flightContent, flightSession } from "../flight/api";
 import type { CapturePolicy, FlightEvent, TraceTarget } from "../flight/types";
 import { TAB_STATE_EVENT, usePushRefresh } from "../run/events";
@@ -17,7 +18,7 @@ import {
   SEVERITY_LABEL,
   swarmKpis,
 } from "../run/swarm";
-import { ESTIMATE_NOTE } from "../run/words";
+import { ESTIMATE_NOTE, notifyKindOn } from "../run/words";
 import { reportError } from "../uiErrors";
 import { HubView } from "./HubView";
 import { Pill } from "./Pill";
@@ -33,8 +34,16 @@ type Props = {
   runDir?: string | null;
   /** The window's Claude config folder: a plain tab's trace is its session there. */
   configDir?: string | null;
+  /** The saved notification switches (dcv2-009's alert toggle); null until read. */
+  notify?: NotifySettings | null;
+  onNotifySaved?: (notify: NotifySettings) => void;
+  /** An alert was followed: highlight this event (its seq) and select its agent. */
+  focusSeq?: number | null;
   onClose: () => void;
 };
+
+/** The opt-in attention kind of critical Swarm events (attention.rs `Kind::CriticalFinding`). */
+const ALERT_KIND = "critical-finding";
 
 type LastMessage =
   | { state: "none" }
@@ -52,7 +61,7 @@ const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-dig
  * graph puts its folder agents, role runs and trail round the main session), the agent cards as the list view, the
  * event log with severity filters, and a side card for the selected agent whose last message follows the capture policy.
  */
-export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
+export function SwarmPage({ tabId, label, runDir, configDir, notify = null, onNotifySaved, focusSeq = null, onClose }: Props) {
   const [seen, setSeen] = useState<TabObservation | null>(null);
   const [events, setEvents] = useState<HookEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -191,6 +200,28 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
     target.focus();
   };
 
+  // An alert was followed: show every severity, select the event's agent and bring its row into view, once per seq.
+  const focused = useRef<number | null>(null);
+  useEffect(() => {
+    if (focusSeq === null || focused.current === focusSeq) return;
+    const hit = events.find((e) => e.seq === focusSeq);
+    if (!hit) return;
+    focused.current = focusSeq;
+    setFilter(null);
+    if (hit.agentId) setSelected(hit.agentId);
+    requestAnimationFrame(() => pageRef.current?.querySelector(`[data-seq="${focusSeq}"]`)?.scrollIntoView?.({ block: "center" }));
+  }, [focusSeq, events]);
+
+  const alertsOn = notify !== null && notifyKindOn(notify, ALERT_KIND);
+  const setAlerts = async (on: boolean) => {
+    if (!notify) return;
+    try {
+      onNotifySaved?.(await setNotifySettings({ ...notify, events: { ...notify.events, [ALERT_KIND]: on } }));
+    } catch (err) {
+      reportError("Alerts", err, { notify: true });
+    }
+  };
+
   const kpis = swarmKpis(seen, events);
   const now = Date.now();
   const shown = filter ? events.filter((e) => e.severity === filter) : events;
@@ -209,6 +240,23 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
         </p>
       )}
       {seen === null && !error && <p className="hint">Reading the tab…</p>}
+
+      <div className="swarm-alerts">
+        <label className="check-label">
+          <input
+            type="checkbox"
+            checked={alertsOn}
+            disabled={notify === null || !notify.master}
+            onChange={(event) => void setAlerts(event.target.checked)}
+          />{" "}
+          Turn on alerts for critical findings
+        </label>
+        <span className="hint">
+          {notify && !notify.master
+            ? "Notifications are off in Settings."
+            : "A failed tool or a failed agent in any tab: the agent and the kind of finding, never its task or messages."}
+        </span>
+      </div>
 
       <ul className="swarm-tiles" aria-label="Swarm figures">
         <li className="swarm-tile">
@@ -295,7 +343,12 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
           {shown.length === 0 && <p className="hint">{events.length === 0 ? "No hook event yet." : "No event of this severity."}</p>}
           <ol className="swarm-log" aria-label="Event log">
             {[...shown].reverse().map((e) => (
-              <li key={e.seq} className="swarm-log-row">
+              <li
+                key={e.seq}
+                data-seq={e.seq}
+                className={`swarm-log-row${e.seq === focusSeq ? " swarm-log-row-focus" : ""}`}
+                aria-current={e.seq === focusSeq ? "true" : undefined}
+              >
                 <time className="num hint" dateTime={new Date(e.atMs).toISOString()}>
                   {clock(e.atMs)}
                 </time>

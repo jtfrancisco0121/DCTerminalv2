@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
@@ -29,7 +30,7 @@ import {
   type WindowContext,
 } from "./bridge";
 import { ActiveRuns } from "./components/ActiveRuns";
-import { AttentionNotices } from "./components/AttentionNotice";
+import { AttentionNotices, SWARM_FOCUS_EVENT, type SwarmFocus } from "./components/AttentionNotice";
 import { AccountPicker } from "./components/AccountPicker";
 import { Dialog } from "./components/Dialog";
 import { InlineNotice } from "./components/InlineNotice";
@@ -132,6 +133,8 @@ function App() {
   const [page, setPage] = useState<"dashboard" | "analytics" | "trace-search" | "compare" | "eval-results" | "swarm" | null>(null);
   // The tab whose Swarm page is open.
   const [swarmTabId, setSwarmTabId] = useState<string | null>(null);
+  // dcv2-009: the event an alert was about, highlighted on the Swarm page.
+  const [swarmFocusSeq, setSwarmFocusSeq] = useState<number | null>(null);
   // The eval group whose results page is open, and the run the Eval setup dialog was opened for.
   const [evalGroup, setEvalGroup] = useState<string | null>(null);
   const [evalSource, setEvalSource] = useState<string | null>(null);
@@ -312,8 +315,32 @@ function App() {
   const openSwarm = (tabId: string) => {
     setTrace(null);
     setSwarmTabId(tabId);
+    setSwarmFocusSeq(null);
     setPage("swarm");
   };
+  // An alert was followed (the notification or the notice): the window holding the tab opens its Swarm page there.
+  const swarmFocusRef = useRef<(focus: SwarmFocus) => void>(() => {});
+  swarmFocusRef.current = (focus) => {
+    if (!state?.tabs.some((tab) => tab.id === focus.tabId)) return;
+    openSwarm(focus.tabId);
+    setSwarmFocusSeq(focus.seq);
+  };
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    try {
+      listen<SwarmFocus>(SWARM_FOCUS_EVENT, (event) => swarmFocusRef.current(event.payload)).then(
+        (fn) => (disposed ? fn() : (unlisten = fn)),
+        (err: unknown) => reportError("Swarm", err, { once: true }),
+      );
+    } catch {
+      // Not inside Tauri (unit tests, a plain browser).
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
   const openTraceSearch = () => {
     setTrace(null);
     setPage("trace-search");
@@ -1027,6 +1054,9 @@ function App() {
               label={swarmTabSummary.label}
               runDir={swarmTabSummary.runDir ?? null}
               configDir={ctx?.config.path ?? null}
+              notify={settings?.notify ?? null}
+              onNotifySaved={(notify) => setSettings((view) => (view ? { ...view, notify } : view))}
+              focusSeq={swarmFocusSeq}
               onClose={() => setPage(null)}
             />
           </ErrorBoundary>

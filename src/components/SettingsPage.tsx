@@ -29,7 +29,7 @@ import {
   type TriageScheduleRow,
 } from "../bridge";
 import { accountsProblem, addAccount, MAX_ACCOUNTS } from "../settings/accounts";
-import { ATTENTION_KINDS, DEFAULT_EXPORT_ENDPOINT, PUSH_KINDS } from "../run/words";
+import { ATTENTION_KINDS, DEFAULT_EXPORT_ENDPOINT, notifyKindOn, PUSH_KINDS } from "../run/words";
 import { currentSection, matchesFilter, SETTINGS_SECTIONS } from "../settings/sections";
 import { pairOf, SYSTEM_THEME, THEMES, type ThemeId } from "../theme";
 import { UI_SCALES } from "../uiScale";
@@ -1110,7 +1110,7 @@ export function SettingsPage({ view, onSaved, onClose, section, platform = detec
             <input
               type="checkbox"
               disabled={!notify.master}
-              checked={notify.events[kind.key] ?? true}
+              checked={notifyKindOn(notify, kind.key)}
               onChange={(event) =>
                 void saveNotify({ ...notify, events: { ...notify.events, [kind.key]: event.target.checked } })
               }
