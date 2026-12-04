@@ -1,0 +1,302 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { flightContent, flightSession } from "../flight/api";
+import type { CapturePolicy, FlightEvent, TraceTarget } from "../flight/types";
+import { TAB_STATE_EVENT, usePushRefresh } from "../run/events";
+import { costText, observeTab, swarmTab, tokensText, type HookEvent, type Severity, type TabObservation } from "../run/observe";
+import {
+  agentRunning,
+  elapsedText,
+  lastMessageEvent,
+  lastMessageMode,
+  mergeFeed,
+  roleOf,
+  severityTone,
+  SEVERITIES,
+  SEVERITY_LABEL,
+  swarmKpis,
+} from "../run/swarm";
+import { ESTIMATE_NOTE } from "../run/words";
+import { reportError } from "../uiErrors";
+import { Pill } from "./Pill";
+
+/** Pages of the agent's trace read at most to find its last message (1000 events each). */
+const MAX_PAGES = 5;
+
+type Props = {
+  tabId: string;
+  label: string;
+  /** A run tab's folder: its trace is the run's. Null for a plain Claude tab. */
+  runDir?: string | null;
+  /** The window's Claude config folder: a plain tab's trace is its session there. */
+  configDir?: string | null;
+  onClose: () => void;
+};
+
+type LastMessage =
+  | { state: "none" }
+  | { state: "reading" }
+  | { state: "hidden"; policy: CapturePolicy }
+  | { state: "shown"; text: string; redactions: number; redacted: boolean }
+  | { state: "empty" }
+  | { state: "error"; message: string };
+
+const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+
+/**
+ * The Swarm page (Swarm S3): one Claude tab's sub-agents and hook events, live. A page over the workspace like the
+ * run dashboard; it works for a plain Claude tab as well as a run tab. List first: tiles, agent cards, the event log
+ * with severity filters, and a side card for the selected agent whose last message follows the capture policy.
+ */
+export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
+  const [seen, setSeen] = useState<TabObservation | null>(null);
+  const [events, setEvents] = useState<HookEvent[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<Severity | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [last, setLast] = useState<LastMessage>({ state: "none" });
+  const lastSeq = useRef<number | undefined>(undefined);
+
+  // The page takes the keyboard from a terminal underneath (Escape must not reach it).
+  const pageRef = useRef<HTMLElement>(null);
+  useEffect(() => pageRef.current?.focus(), []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const since = lastSeq.current;
+      const [observed, delta] = await Promise.all([observeTab(tabId), swarmTab(tabId, since)]);
+      // A gap (events dropped in between, or a stale cursor): read the whole feed again.
+      const gap = delta.gap && since !== undefined;
+      const feed = gap ? await swarmTab(tabId) : delta;
+      lastSeq.current = feed.lastSeq;
+      setSeen(observed);
+      setEvents((kept) => mergeFeed(kept, feed, since === undefined || gap));
+      setError(null);
+    } catch (err) {
+      setError(String(err));
+      reportError("Swarm", err, { once: `swarm-${tabId}` });
+    }
+  }, [tabId]);
+  usePushRefresh(TAB_STATE_EVENT, refresh, { fastMs: 3000 });
+
+  const agents = seen?.subagents ?? [];
+  const agentKey = (a: (typeof agents)[number]) => a.agentId ?? a.toolUseId;
+  const chosen = agents.find((a) => agentKey(a) === selected) ?? agents[0] ?? null;
+  const sessionId = seen?.hook?.sessionId ?? null;
+  const target: TraceTarget | null = runDir
+    ? { runDir }
+    : configDir && sessionId
+      ? { configDir, sessionId }
+      : null;
+  const targetKey = target ? JSON.stringify(target) : "";
+  const chosenId = chosen?.agentId ?? null;
+
+  // The side card's last message: read from the agent's trace, only when the capture policy lets it be shown.
+  useEffect(() => {
+    if (!chosenId || !target) {
+      setLast({ state: "none" });
+      return;
+    }
+    let live = true;
+    setLast({ state: "reading" });
+    (async () => {
+      let cursor: string | undefined;
+      let found: FlightEvent | null = null;
+      for (let i = 0; i < MAX_PAGES; i++) {
+        const view = await flightSession({ ...target, agent: chosenId, pageSize: 1000, ...(cursor ? { cursor } : {}) });
+        const mode = lastMessageMode(view.policy);
+        if (mode === "hidden") return { state: "hidden", policy: view.policy } as const;
+        found = lastMessageEvent(view.page.events, chosenId) ?? found;
+        if (!view.page.nextCursor) {
+          if (!found) return { state: "empty" } as const;
+          const out = await flightContent(target, found.content.ref);
+          if (lastMessageMode(out.policy) === "hidden") return { state: "hidden", policy: out.policy } as const;
+          return { state: "shown", text: out.text, redactions: out.redactions, redacted: out.policy !== "full" } as const;
+        }
+        cursor = view.page.nextCursor;
+      }
+      return { state: "error", message: "The trace is too long to find the last message" } as const;
+    })().then(
+      (next) => live && setLast(next),
+      (err: unknown) => live && setLast({ state: "error", message: String(err) }),
+    );
+    return () => {
+      live = false;
+    };
+    // `target` is rebuilt each render; its key says when it changed.
+  }, [chosenId, targetKey]);
+
+  const kpis = swarmKpis(seen, events);
+  const now = Date.now();
+  const shown = filter ? events.filter((e) => e.severity === filter) : events;
+
+  return (
+    <section className="page swarm-page" role="region" aria-label="Swarm" tabIndex={-1} ref={pageRef}>
+      <header className="page-header">
+        <h2>Swarm · {label}</h2>
+        <button type="button" className="secondary-button" onClick={onClose}>
+          Close
+        </button>
+      </header>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      {seen === null && !error && <p className="hint">Reading the tab…</p>}
+
+      <ul className="swarm-tiles" aria-label="Swarm figures">
+        <li className="swarm-tile">
+          <span className="swarm-tile-label">Agents</span>
+          <span className="swarm-tile-value num">
+            {kpis.running} running · {kpis.done} done
+          </span>
+        </li>
+        <li className="swarm-tile">
+          <span className="swarm-tile-label">Tokens</span>
+          <span className="swarm-tile-value num">{tokensText(kpis.tokens)}</span>
+        </li>
+        <li className="swarm-tile" title={ESTIMATE_NOTE}>
+          <span className="swarm-tile-label">Cost</span>
+          <span className="swarm-tile-value num">
+            {costText(kpis.costUsd)} <span className="hint">estimate</span>
+          </span>
+        </li>
+        <li className="swarm-tile">
+          <span className="swarm-tile-label">Events</span>
+          <span className="swarm-tile-value num">{kpis.events}</span>
+        </li>
+        <li className="swarm-tile">
+          <span className="swarm-tile-label">Warnings + critical</span>
+          <span className={`swarm-tile-value num${kpis.alerts > 0 ? " tone-warn" : ""}`}>{kpis.alerts}</span>
+        </li>
+        <li className="swarm-tile" title="Memory-updater agents this session">
+          <span className="swarm-tile-label">Memory updates</span>
+          <span className="swarm-tile-value num">{kpis.memoryUpdates}</span>
+        </li>
+      </ul>
+
+      <div className="swarm-body">
+        <div className="swarm-main">
+          <h3>Agents</h3>
+          {seen !== null && agents.length === 0 && <p className="hint">No sub-agent has started in this tab.</p>}
+          <ul className="run-cards swarm-cards" aria-label="Agents">
+            {agents.map((agent) => {
+              const key = agentKey(agent);
+              const running = agentRunning(agent);
+              return (
+                <li key={key}>
+                  <button
+                    type="button"
+                    className="run-card swarm-card"
+                    aria-pressed={chosen !== null && agentKey(chosen) === key}
+                    aria-label={`${roleOf(agent.agentType)}, ${agent.status}`}
+                    onClick={() => setSelected(key)}
+                  >
+                    <span className="swarm-card-head">
+                      <strong title={agent.agentType}>{roleOf(agent.agentType)}</strong>
+                      <Pill tone={running ? "running" : agent.status === "completed" ? "success" : agent.status === "failed" ? "danger" : "muted"}>
+                        {agent.status}
+                      </Pill>
+                    </span>
+                    <span className="hint">{agent.model ?? "model unknown"}</span>
+                    <span className="num">
+                      {tokensText(agent.totalTokens ?? 0)} tokens · {elapsedText(agent, now)}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+
+          <h3>Event log</h3>
+          <div className="swarm-filters" role="group" aria-label="Severity filter">
+            <button type="button" className="secondary-button swarm-chip" aria-pressed={filter === null} onClick={() => setFilter(null)}>
+              All
+            </button>
+            {SEVERITIES.map((severity) => (
+              <button
+                key={severity}
+                type="button"
+                className={`secondary-button swarm-chip tone-${severityTone(severity)}`}
+                aria-pressed={filter === severity}
+                onClick={() => setFilter((current) => (current === severity ? null : severity))}
+              >
+                {SEVERITY_LABEL[severity]}
+              </button>
+            ))}
+          </div>
+          {shown.length === 0 && <p className="hint">{events.length === 0 ? "No hook event yet." : "No event of this severity."}</p>}
+          <ol className="swarm-log" aria-label="Event log">
+            {[...shown].reverse().map((e) => (
+              <li key={e.seq} className="swarm-log-row">
+                <time className="num hint" dateTime={new Date(e.atMs).toISOString()}>
+                  {clock(e.atMs)}
+                </time>
+                <Pill tone={severityTone(e.severity)}>{SEVERITY_LABEL[e.severity]}</Pill>
+                <span>{e.event}</span>
+                <span className="hint">
+                  {e.agentType ? roleOf(e.agentType) : "main"}
+                  {e.toolName ? ` · ${e.toolName}` : ""}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+
+        <aside className="run-card swarm-side" role="region" aria-label="Selected agent">
+          {chosen === null ? (
+            <p className="hint">Select an agent to see it here.</p>
+          ) : (
+            <>
+              <h3 title={chosen.agentType}>{roleOf(chosen.agentType)}</h3>
+              <dl className="swarm-facts">
+                <dt>Status</dt>
+                <dd>{chosen.status}</dd>
+                <dt>Model</dt>
+                <dd>{chosen.model ?? "unknown"}</dd>
+                <dt>Tokens</dt>
+                <dd className="num">{tokensText(chosen.totalTokens ?? 0)}</dd>
+                <dt>Cost</dt>
+                <dd className="num" title={ESTIMATE_NOTE}>
+                  {costText(chosen.costUsd ?? null)} estimate
+                </dd>
+                <dt>Time</dt>
+                <dd className="num">{elapsedText(chosen, now)}</dd>
+                <dt>Task</dt>
+                <dd>{chosen.description ?? "—"}</dd>
+                <dt>Spawned by</dt>
+                <dd>{chosen.parent ?? "main session"}</dd>
+              </dl>
+              <h4>Last message</h4>
+              <LastMessageView last={last} />
+            </>
+          )}
+        </aside>
+      </div>
+    </section>
+  );
+}
+
+function LastMessageView({ last }: { last: LastMessage }) {
+  switch (last.state) {
+    case "none":
+      return <p className="hint">No trace to read for this tab yet.</p>;
+    case "reading":
+      return <p className="hint">Reading…</p>;
+    case "hidden":
+      return <p className="hint">Hidden by the capture policy ({last.policy}).</p>;
+    case "empty":
+      return <p className="hint">No message yet.</p>;
+    case "error":
+      return <p className="hint">{last.message}</p>;
+    case "shown":
+      return (
+        <>
+          {last.redacted && (
+            <Pill tone="warn">{last.redactions > 0 ? `${last.redactions} redacted` : "redacted policy"}</Pill>
+          )}
+          <pre className="swarm-message">{last.text}</pre>
+        </>
+      );
+  }
+}
