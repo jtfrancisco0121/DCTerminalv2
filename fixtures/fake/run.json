@@ -165,7 +165,9 @@
         "state": "reviewed",
         "storiesDone": 1,
         "storiesTotal": 1,
-        "dependsOn": ["PR1"],
+        "dependsOn": [
+          "PR1"
+        ],
         "title": "Use multiply() in the CLI",
         "worktree": null,
         "worktreeClean": null,
@@ -216,7 +218,9 @@
         "state": "needs-attention",
         "storiesDone": 0,
         "storiesTotal": 1,
-        "dependsOn": ["PR1"],
+        "dependsOn": [
+          "PR1"
+        ],
         "title": "Docs",
         "worktree": null,
         "worktreeClean": null,
@@ -271,7 +275,10 @@
         "state": "opened",
         "storiesDone": null,
         "storiesTotal": null,
-        "dependsOn": ["PR2", "PR3"],
+        "dependsOn": [
+          "PR2",
+          "PR3"
+        ],
         "title": "Opened one",
         "worktree": null,
         "worktreeClean": null,
@@ -458,7 +465,46 @@
         "description": null,
         "spawnSpan": null,
         "files": [],
-        "children": [],
+        "children": [
+          {
+            "id": "agent-fake1",
+            "session": "s1",
+            "kind": "subagent",
+            "type": null,
+            "role": null,
+            "pr": "PR1",
+            "prDerived": null,
+            "description": null,
+            "spawnSpan": null,
+            "files": [],
+            "children": [],
+            "derived": {
+              "label": "exact:session",
+              "evidence": [
+                "e1"
+              ]
+            }
+          },
+          {
+            "id": "agent-fake2",
+            "session": "s1",
+            "kind": "subagent",
+            "type": null,
+            "role": null,
+            "pr": "PR1",
+            "prDerived": null,
+            "description": null,
+            "spawnSpan": null,
+            "files": [],
+            "children": [],
+            "derived": {
+              "label": "exact:session",
+              "evidence": [
+                "e1"
+              ]
+            }
+          }
+        ],
         "derived": {
           "label": "exact:session",
           "evidence": [
@@ -568,6 +614,168 @@
           "status": "ok",
           "name": "npm test",
           "attrs": {},
+          "usage": null,
+          "content": {
+            "ref": {
+              "file": "orchestration.jsonl",
+              "offset": 0,
+              "len": 0,
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "policy": "metadata",
+            "redactions": 0
+          },
+          "derived": null
+        },
+        {
+          "schema": 1,
+          "id": "e4",
+          "trace": "t1",
+          "session": "s1",
+          "agent": {
+            "id": "orchestration",
+            "parent": null,
+            "kind": "orchestration",
+            "type": null,
+            "role": null,
+            "pr": null
+          },
+          "provider": {
+            "name": "dcv2",
+            "version": null,
+            "native": "fake"
+          },
+          "kind": "stage.change",
+          "at": "2026-10-22T13:10:00Z",
+          "span": null,
+          "status": null,
+          "name": "building",
+          "attrs": {
+            "from": "plan-approval",
+            "to": "building"
+          },
+          "usage": null,
+          "content": {
+            "ref": {
+              "file": "orchestration.jsonl",
+              "offset": 0,
+              "len": 0,
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "policy": "metadata",
+            "redactions": 0
+          },
+          "derived": null
+        },
+        {
+          "schema": 1,
+          "id": "e5",
+          "trace": "t1",
+          "session": "s1",
+          "agent": {
+            "id": "orchestration",
+            "parent": null,
+            "kind": "orchestration",
+            "type": null,
+            "role": null,
+            "pr": null
+          },
+          "provider": {
+            "name": "dcv2",
+            "version": null,
+            "native": "fake"
+          },
+          "kind": "x.dcv2.pr-state",
+          "at": "2026-10-22T13:20:00Z",
+          "span": null,
+          "status": null,
+          "name": "reviewing",
+          "attrs": {
+            "pr": "PR1",
+            "from": "building",
+            "to": "reviewing"
+          },
+          "usage": null,
+          "content": {
+            "ref": {
+              "file": "orchestration.jsonl",
+              "offset": 0,
+              "len": 0,
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "policy": "metadata",
+            "redactions": 0
+          },
+          "derived": null
+        },
+        {
+          "schema": 1,
+          "id": "e6",
+          "trace": "t1",
+          "session": "s1",
+          "agent": {
+            "id": "orchestration",
+            "parent": null,
+            "kind": "orchestration",
+            "type": null,
+            "role": null,
+            "pr": null
+          },
+          "provider": {
+            "name": "dcv2",
+            "version": null,
+            "native": "fake"
+          },
+          "kind": "review.round",
+          "at": "2026-10-22T13:25:00Z",
+          "span": null,
+          "status": null,
+          "name": "PR1-round1",
+          "attrs": {
+            "pr": "PR1",
+            "round": 1,
+            "verdict": "REQUEST CHANGES"
+          },
+          "usage": null,
+          "content": {
+            "ref": {
+              "file": "orchestration.jsonl",
+              "offset": 0,
+              "len": 0,
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "policy": "metadata",
+            "redactions": 0
+          },
+          "derived": null
+        },
+        {
+          "schema": 1,
+          "id": "e7",
+          "trace": "t1",
+          "session": "s1",
+          "agent": {
+            "id": "orchestration",
+            "parent": null,
+            "kind": "orchestration",
+            "type": null,
+            "role": null,
+            "pr": null
+          },
+          "provider": {
+            "name": "dcv2",
+            "version": null,
+            "native": "fake"
+          },
+          "kind": "check.end",
+          "at": "2026-10-22T13:30:00Z",
+          "span": null,
+          "status": "fail",
+          "name": "npm test",
+          "attrs": {
+            "pr": "PR1",
+            "source": "app"
+          },
           "usage": null,
           "content": {
             "ref": {

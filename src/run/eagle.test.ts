@@ -89,15 +89,16 @@ describe("swarm_run_handoffs_from_orchestration_events", () => {
       input,
     );
     expect(severityOf(links, "main>p0")).toBe("info");
-    // The stage hands to the newest implementer when the event names no PR.
-    expect(severityOf(links, "main>i2")).toBe("info");
-    expect(severityOf(links, "i2>r2")).toBe("warning");
-    expect(severityOf(links, "r2>i2")).toBe("warning");
+    // The stage hands to the newest implementer when the event names no PR; the later failed check on the same pair wins.
+    expect(severityOf(links, "main>i2")).toBeUndefined();
     expect(severityOf(links, "i2>main")).toBe("critical");
+    // Review round then fixing: one edge for the pair, the newest way round.
+    expect(severityOf(links, "i2>r2")).toBeUndefined();
+    expect(severityOf(links, "r2>i2")).toBe("warning");
     // PR1's implementer is found by the trace's agent PRs, not by being the newest.
     expect(severityOf(links, "i1>main")).toBe("passed");
     // PR1 has no reviewer of its own: the newest one stands in.
-    expect(severityOf(links, "r2>main")).toBe("passed");
+    expect(severityOf(links, "r2>main")).toBe("passed");    expect(links).toHaveLength(5);
   });
 
   it("keeps the newest event's severity for a pair, and draws nothing it cannot place", () => {

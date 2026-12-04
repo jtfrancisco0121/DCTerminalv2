@@ -106,7 +106,8 @@ function hopOf(e: FlightEvent): Hop | null {
 }
 
 /**
- * The handoff edges of a run: one per pair of nodes, with the severity of the newest event between them. A role
+ * The handoff edges of a run: one per pair of nodes (either direction), drawn the way and with the severity of the
+ * newest event between them. A role
  * resolves to its agent for that PR (by the trace's agent PRs), else the newest agent of the role; an event whose ends
  * are not on the graph draws nothing. Only the run's own lane counts; no event text is read.
  */
@@ -134,7 +135,8 @@ export function runHandoffs(
     const from = nodeOf(hop.from, hop.pr);
     const to = nodeOf(hop.to, hop.pr);
     if (!from || !to || from === to) continue;
-    const id = `${from}>${to}`;
+    // One edge per pair, either way round: the lines have no arrowheads, so two would only hide each other.
+    const id = from < to ? `${from}|${to}` : `${to}|${from}`;
     const had = links.get(id);
     if (had && had.at > e.at) continue;
     links.set(id, { from, to, severity: hop.severity, kind: e.kind, at: e.at });
