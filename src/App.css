@@ -3321,6 +3321,10 @@ body,
   padding: var(--space-1) 0;
 }
 
+.swarm-log-row .pill {
+  justify-self: start;
+}
+
 .swarm-side {
   position: sticky;
   top: 0;
