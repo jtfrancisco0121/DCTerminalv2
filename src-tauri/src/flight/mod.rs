@@ -48,10 +48,20 @@ pub mod testkit {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/claude-2.1.287/projects/-work-toy")
     }
 
+    /// The recorded toy folder (2.1.287, else 2.1.326) that holds this session.
+    pub fn toy_of(session: &str) -> PathBuf {
+        let v326 = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/fixtures/claude-2.1.326/projects/-work-toy");
+        [toy(), v326]
+            .into_iter()
+            .find(|t| t.join(format!("{session}.jsonl")).is_file())
+            .unwrap_or_else(|| panic!("no recorded session {session}"))
+    }
+
     /// A session of the recorded fixtures: events and the sub-agent metas.
     pub fn recorded(session: &str) -> (Vec<Event>, BTreeMap<String, AgentMeta>) {
-        let main = toy().join(format!("{session}.jsonl"));
-        let dir = toy().join(session).join("subagents");
+        let main = toy_of(session).join(format!("{session}.jsonl"));
+        let dir = toy_of(session).join(session).join("subagents");
         let (mut subs, mut metas) = (Vec::new(), BTreeMap::new());
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_string();

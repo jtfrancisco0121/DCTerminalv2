@@ -498,7 +498,7 @@ mod tests {
 
     #[test]
     fn every_derived_fact_has_a_label_and_evidence() {
-        for session in [SELFTEST, FAILING] {
+        for session in [SELFTEST, FAILING, "e20f332a-71c8-464c-ab47-da521d623152"] {
             let (events, metas) = recorded(session);
             let mut all: Vec<Derived> = spans(&events).into_iter().map(|s| s.derived).collect();
             for f in derive::failures_with_repeats(&events) {

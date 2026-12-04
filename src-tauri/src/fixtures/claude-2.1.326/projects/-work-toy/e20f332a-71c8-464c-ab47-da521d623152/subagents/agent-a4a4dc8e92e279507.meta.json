@@ -1,0 +1,12 @@
+{
+  "agentType": "dcv2:plan-reviewer",
+  "isBuiltIn": false,
+  "description": "dcv2 self-test",
+  "toolUseId": "toolu_012aUniMPXJBXDjPP2cJpzsi",
+  "spawnDepth": 1,
+  "requestShape": "foreground",
+  "requestNonInteractive": true,
+  "model": "haiku",
+  "pickedEffortModel": "claude-haiku-5-5",
+  "finished": true
+}

@@ -1,0 +1,29 @@
+{
+  "session_id": "e20f332a-71c8-464c-ab47-da521d623152",
+  "transcript_path": "/config/projects/-work-toy/e20f332a-71c8-464c-ab47-da521d623152.jsonl",
+  "cwd": "/work/toy",
+  "prompt_id": "a9bdeeec-fa7b-4b50-895b-398b3bf15b1b",
+  "permission_mode": "auto",
+  "agent_id": "a4a4dc8e92e279507",
+  "agent_type": "dcv2:plan-reviewer",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Read",
+  "tool_input": {
+    "file_path": "/work/toy/README.md"
+  },
+  "tool_response": {
+    "type": "text",
+    "file": {
+      "filePath": "/work/toy/README.md",
+      "content": "# toy\n",
+      "numLines": 2,
+      "startLine": 1,
+      "totalLines": 2
+    }
+  },
+  "tool_use_id": "toolu_018k44T129PDs2L1zM3tY9Yr",
+  "duration_ms": 4
+}

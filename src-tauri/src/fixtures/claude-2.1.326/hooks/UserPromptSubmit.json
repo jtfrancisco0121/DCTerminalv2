@@ -1,0 +1,9 @@
+{
+  "session_id": "e20f332a-71c8-464c-ab47-da521d623152",
+  "transcript_path": "/config/projects/-work-toy/e20f332a-71c8-464c-ab47-da521d623152.jsonl",
+  "cwd": "/work/toy",
+  "prompt_id": "a9bdeeec-fa7b-4b50-895b-398b3bf15b1b",
+  "permission_mode": "auto",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "This is a self-test of the dcv2 plugin. Use the Agent tool exactly once, in the foreground, with subagent_type \"dcv2:plan-reviewer\", model \"haiku\", description \"dcv2 self-test\" and prompt \"Self-test only. Use the Read tool exactly once to read README.md in the current folder. Do not write any files and do not run commands. Then reply with exactly: OK\". After it returns, reply with exactly: SELFTEST-DONE"
+}

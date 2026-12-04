@@ -515,6 +515,10 @@ mod tests {
 
     /// A copy of the recorded config folder, so a test never reads ~/.claude*.
     fn recorded_session(dir: &TempDir) -> PathBuf {
+        recorded_session_of(dir, &fixture_root(), SID)
+    }
+
+    fn recorded_session_of(dir: &TempDir, root: &Path, sid: &str) -> PathBuf {
         fn copy(from: &Path, to: &Path) {
             std::fs::create_dir_all(to).unwrap();
             for entry in std::fs::read_dir(from).unwrap().flatten() {
@@ -526,11 +530,8 @@ mod tests {
                 }
             }
         }
-        copy(
-            &fixture_root().join("projects"),
-            &dir.join("config/projects"),
-        );
-        crate::claude_session_log::find_session_log(&dir.join("config"), SID).unwrap()
+        copy(&root.join("projects"), &dir.join("config/projects"));
+        crate::claude_session_log::find_session_log(&dir.join("config"), sid).unwrap()
     }
 
     #[test]
@@ -575,6 +576,10 @@ mod tests {
             before,
             "nothing read twice"
         );
+    }
+
+    fn fixture_root_2_1_326() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/claude-2.1.326")
     }
 
     fn assistant(id: &str, at: &str, input: u64, out: u64) -> Value {
@@ -782,16 +787,18 @@ mod tests {
 
     #[test]
     fn no_claude_fixture_file_holds_an_identity_a_secret_or_a_foreign_path() {
+        for root in [fixture_root(), fixture_root_2_1_326()] {
+            fixture_is_clean(&root);
+        }
+    }
+
+    fn fixture_is_clean(root: &Path) {
         let mut files = Vec::new();
-        fixture_files(&fixture_root(), &mut files);
+        fixture_files(root, &mut files);
         assert!(files.len() >= 12, "fixtures found: {}", files.len());
         let mut failures = Vec::new();
         for file in files {
-            let name = file
-                .strip_prefix(fixture_root())
-                .unwrap()
-                .display()
-                .to_string();
+            let name = file.strip_prefix(root).unwrap().display().to_string();
             let raw = std::fs::read_to_string(&file).unwrap();
             let whole = serde_json::from_str::<Value>(&raw).ok();
             // One JSON document, or one per line (jsonl); a line that is not

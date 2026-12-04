@@ -585,15 +585,23 @@ mod tests {
     const TOY: &str = "src/fixtures/claude-2.1.287/projects/-work-toy";
     const FAILING: &str = "5b0d6e0e-3a52-4c61-9d1f-7a2c4e8b9f10";
     const SELFTEST: &str = "de6a6329-de0f-49da-960b-f50fed9236e4";
+    /// The session recorded on Claude Code 2.1.326 (dcv2-001).
+    const SELFTEST_326: &str = "e20f332a-71c8-464c-ab47-da521d623152";
+    const TOY_326: &str = "src/fixtures/claude-2.1.326/projects/-work-toy";
 
-    fn toy() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(TOY)
+    /// The recorded toy folder that holds this session.
+    fn toy_of(session: &str) -> PathBuf {
+        [TOY, TOY_326]
+            .iter()
+            .map(|t| Path::new(env!("CARGO_MANIFEST_DIR")).join(t))
+            .find(|t| t.join(format!("{session}.jsonl")).is_file())
+            .unwrap_or_else(|| panic!("no recorded session {session}"))
     }
 
     /// The events of a recorded session with its sub-agents.
     fn recorded(session: &str) -> (PathBuf, Vec<Event>) {
-        let main = toy().join(format!("{session}.jsonl"));
-        let dir = toy().join(session).join("subagents");
+        let main = toy_of(session).join(format!("{session}.jsonl"));
+        let dir = toy_of(session).join(session).join("subagents");
         let mut subs = Vec::new();
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -625,8 +633,8 @@ mod tests {
     }
 
     fn all_files(session: &str) -> Vec<PathBuf> {
-        let mut files = vec![toy().join(format!("{session}.jsonl"))];
-        let dir = toy().join(session).join("subagents");
+        let mut files = vec![toy_of(session).join(format!("{session}.jsonl"))];
+        let dir = toy_of(session).join(session).join("subagents");
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             if entry.path().extension().is_some_and(|e| e == "jsonl") {
                 files.push(entry.path());
@@ -637,7 +645,7 @@ mod tests {
 
     #[test]
     fn every_tool_use_and_result_maps_to_one_event_with_a_matching_ref() {
-        for session in [SELFTEST, FAILING] {
+        for session in [SELFTEST, FAILING, SELFTEST_326] {
             let (_, events) = recorded(session);
             let mut uses = 0;
             let mut results = 0;
@@ -699,7 +707,7 @@ mod tests {
 
     #[test]
     fn no_prompt_tool_input_or_output_text_is_held_in_any_event() {
-        for session in [SELFTEST, FAILING] {
+        for session in [SELFTEST, FAILING, SELFTEST_326] {
             let (_, events) = recorded(session);
             let json = serde_json::to_string(&events).unwrap();
             let mut secrets = Vec::new();
@@ -766,6 +774,30 @@ mod tests {
         assert_eq!(edits.len(), 1);
         assert_eq!(edits[0].attrs["files"], json!(["/work/toy/src/add.js"]));
         assert_eq!(events[0].kind, kind::SESSION_START);
+    }
+
+    /// 2.1.326: the spawn still links to its sub-agent, whose Read and
+    /// SubagentHandback calls are its own tool events.
+    #[test]
+    fn a_spawn_links_to_its_sub_agent_in_the_2_1_326_session() {
+        let (_, events) = recorded(SELFTEST_326);
+        let spawn = events.iter().find(|e| e.kind == kind::AGENT_SPAWN).unwrap();
+        assert_eq!(spawn.attrs["agentType"], "dcv2:plan-reviewer");
+        let end = events
+            .iter()
+            .find(|e| e.kind == kind::TOOL_END && e.span == spawn.span)
+            .unwrap();
+        assert_eq!(end.attrs["agentId"], "a4a4dc8e92e279507");
+        let sub_tools: Vec<&str> = events
+            .iter()
+            .filter(|e| e.agent.kind == "subagent" && e.kind == kind::TOOL_START)
+            .filter_map(|e| e.name.as_deref())
+            .collect();
+        assert_eq!(sub_tools, ["Read", "SubagentHandback"]);
+        let sub = events.iter().find(|e| e.agent.kind == "subagent").unwrap();
+        assert_eq!(sub.agent.id, "a4a4dc8e92e279507");
+        assert_eq!(sub.agent.parent.as_deref(), Some("main"));
+        assert_eq!(sub.agent.role.as_deref(), Some("plan-reviewer"));
     }
 
     #[test]

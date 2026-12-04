@@ -1,0 +1,17 @@
+{
+  "session_id": "e20f332a-71c8-464c-ab47-da521d623152",
+  "transcript_path": "/config/projects/-work-toy/e20f332a-71c8-464c-ab47-da521d623152.jsonl",
+  "cwd": "/work/toy",
+  "prompt_id": "a9bdeeec-fa7b-4b50-895b-398b3bf15b1b",
+  "permission_mode": "auto",
+  "agent_id": "a4a4dc8e92e279507",
+  "agent_type": "dcv2:plan-reviewer",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "SubagentStop",
+  "stop_hook_active": false,
+  "agent_transcript_path": "/config/projects/-work-toy/e20f332a-71c8-464c-ab47-da521d623152/subagents/agent-a4a4dc8e92e279507.jsonl",
+  "background_tasks": [],
+  "session_crons": []
+}
