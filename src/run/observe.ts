@@ -56,6 +56,14 @@ export type SubagentInfo = {
   background: boolean;
   startedMs: number | null;
   finishedMs: number | null;
+  /** The spawner's agent id; null when the main session spawned it. Missing from an older backend. */
+  parent?: string | null;
+  /** The model of the agent's latest message; null before its first one. Missing from an older backend. */
+  model?: string | null;
+  /** All tokens of the agent's messages. Missing from an older backend. */
+  totalTokens?: number;
+  /** USD estimate; null when a model has no price. Missing from an older backend. */
+  costUsd?: number | null;
 };
 
 export type Stall = { minutes: number; threshold: number };
