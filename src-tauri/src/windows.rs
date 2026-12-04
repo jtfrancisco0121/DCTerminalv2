@@ -505,8 +505,8 @@ pub fn handle_run_event(app: &AppHandle, event: tauri::RunEvent) {
             ..
         } => {
             crate::observe::attention::on_window_focus(app, &label, focused);
-            // The app-wide menu lists the focused window's closed tabs.
-            if focused {
+            // The app-wide menu lists the focused window's closed tabs (a Swarm window has none).
+            if focused && !crate::swarm_window::is_swarm_window(&label) {
                 refresh_recently_closed(app, &label);
             }
         }
@@ -717,9 +717,15 @@ fn ask_to_close_window(app: &AppHandle, label: &str, live: usize) {
 }
 
 fn on_window_destroyed(app: &AppHandle, label: &str) {
+    // A Swarm window (dcv2-013) holds no tabs and is never saved.
+    if crate::swarm_window::is_swarm_window(label) {
+        return;
+    }
     // An open still starting in this window sees the window gone (it is
     // checked right before the spawn) or is killed here.
     let tab_ids = window_tab_ids(app, label);
+    // Its tabs' Swarm windows go with it.
+    crate::swarm_window::close_swarm_windows(app, &tab_ids);
     if let Some(terminals) = app.try_state::<Mutex<crate::pty::PtyRegistry>>() {
         for id in &tab_ids {
             crate::pty::kill_tab_pty(&terminals, id);
@@ -744,11 +750,11 @@ fn on_window_destroyed(app: &AppHandle, label: &str) {
     if QUITTING.load(Ordering::SeqCst) {
         return;
     }
-    let others = app
-        .webview_windows()
-        .keys()
-        .filter(|key| key.as_str() != label)
-        .count();
+    // Swarm windows are not windows left open (their tabs' close just took them).
+    let others = crate::swarm_window::other_account_windows(
+        app.webview_windows().keys().map(String::as_str),
+        label,
+    );
     if should_keep_window_for_restore(others) {
         return;
     }
@@ -1075,7 +1081,7 @@ fn remember_window(app: &AppHandle, label: &str, account_id: &str) -> Result<(),
 }
 
 /// The dev server's origin; only a debug build loads the page from it.
-const DEV_ORIGIN: Option<&str> = if cfg!(debug_assertions) {
+pub(crate) const DEV_ORIGIN: Option<&str> = if cfg!(debug_assertions) {
     Some("http://127.0.0.1:1420")
 } else {
     None
@@ -1163,9 +1169,14 @@ pub fn window_context(
     let ctx = {
         let state = state.lock().map_err(|err| err.to_string())?;
         let settings = settings.lock().map_err(|err| err.to_string())?;
-        context_for(&state, &settings, window.label())
+        // A Swarm window (dcv2-013) reads as its tab's window, and keeps its own title.
+        let label = crate::swarm_window::context_window(&state, window.label())
+            .ok_or_else(|| "That tab is closed.".to_string())?;
+        context_for(&state, &settings, &label)
     };
-    let _ = window.set_title(&ctx.title);
+    if !crate::swarm_window::is_swarm_window(window.label()) {
+        let _ = window.set_title(&ctx.title);
+    }
     Ok(ctx)
 }
 
@@ -1206,6 +1217,8 @@ pub fn retitle_open_windows(app: &AppHandle) {
     let labels: Vec<String> = app
         .webview_windows()
         .keys()
+        // A Swarm window keeps its tab's title.
+        .filter(|label| !crate::swarm_window::is_swarm_window(label))
         .map(|label| label.to_string())
         .collect();
     for label in labels {

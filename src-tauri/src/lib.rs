@@ -21,6 +21,7 @@ pub(crate) mod run;
 mod shell_env;
 pub mod status_line;
 mod store;
+mod swarm_window;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod usage;
@@ -161,6 +162,7 @@ pub fn run() {
             windows::window_context,
             windows::set_window_account,
             windows::open_account_window,
+            swarm_window::open_swarm_window,
             windows::reopen_closed_window,
             get_app_state,
             new_tab,
