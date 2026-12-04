@@ -437,7 +437,19 @@ pub const POST_BUSY: &str =
 /// An exclusive `flock` on `run-trust/<runId>/post.lock`, held for a whole
 /// post (auto or ticked), so two processes (the dev and the built app)
 /// never post for one run at once. Released when dropped.
-pub struct PostLock(#[allow(dead_code)] std::fs::File);
+pub struct PostLock(std::fs::File);
+
+impl Drop for PostLock {
+    /// Unlocks before the file closes. A process another thread is forking
+    /// right now shares this open file until its `exec` closes it
+    /// (O_CLOEXEC), and a `flock` only lapses when the last copy closes, so
+    /// a plain close could leave the lock looking held for that moment.
+    /// The unlock frees it at once; another process's own open file and lock
+    /// are never touched.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 pub fn lock_posts(data: &Path, run_dir: &Path) -> Result<PostLock, String> {
     let dir = trust_dir(data, run_dir)?;
