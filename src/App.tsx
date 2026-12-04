@@ -37,6 +37,7 @@ import { NewTabForm } from "./components/NewTabForm";
 import { RunPanel } from "./components/RunPanel";
 import { TracePanel } from "./components/TracePanel";
 import { ComparePage } from "./components/ComparePage";
+import { SwarmPage } from "./components/SwarmPage";
 import { EvalDialog } from "./components/EvalDialog";
 import { EvalResults } from "./components/EvalResults";
 import { TraceSearch, type SearchState } from "./components/TraceSearch";
@@ -128,7 +129,9 @@ function App() {
   const workspaceRow = useRef<HTMLDivElement>(null);
   const [runsFocus, setRunsFocus] = useState<"web-qa" | undefined>(undefined);
   // A window-level page drawn over the workspace; the terminals stay mounted underneath.
-  const [page, setPage] = useState<"dashboard" | "analytics" | "trace-search" | "compare" | "eval-results" | null>(null);
+  const [page, setPage] = useState<"dashboard" | "analytics" | "trace-search" | "compare" | "eval-results" | "swarm" | null>(null);
+  // The tab whose Swarm page is open.
+  const [swarmTabId, setSwarmTabId] = useState<string | null>(null);
   // The eval group whose results page is open, and the run the Eval setup dialog was opened for.
   const [evalGroup, setEvalGroup] = useState<string | null>(null);
   const [evalSource, setEvalSource] = useState<string | null>(null);
@@ -258,6 +261,11 @@ function App() {
   useEffect(() => subscribePtyExit(() => refreshUsage()), [refreshUsage]);
 
   const active = state?.tabs.find((tab) => tab.id === state.activeTabId) ?? null;
+  const swarmTabSummary = swarmTabId ? (state?.tabs.find((tab) => tab.id === swarmTabId) ?? null) : null;
+  // The Swarm page's tab was closed: the page goes too.
+  useEffect(() => {
+    if (page === "swarm" && !swarmTabSummary) setPage(null);
+  }, [page, swarmTabSummary]);
 
   const openTrace = (
     target: TraceTarget,
@@ -300,6 +308,11 @@ function App() {
     setTrace(null);
     setCompare({ a, b });
     setPage("compare");
+  };
+  const openSwarm = (tabId: string) => {
+    setTrace(null);
+    setSwarmTabId(tabId);
+    setPage("swarm");
   };
   const openTraceSearch = () => {
     setTrace(null);
@@ -394,13 +407,18 @@ function App() {
 
   // P3b: what each tab's Claude does, from its hook events.
   const [activity, setActivity] = useState<Record<string, string>>({});
+  // Each tab's running sub-agents: the tab's "N agents" badge.
+  const [agents, setAgents] = useState<Record<string, number>>({});
   const [usageTab, setUsageTab] = useState<string | null>(null);
   // Any Claude tab has hook state while "Track activity in every Claude tab" is on.
   const hasClaudeTab = pollsActivity(state?.tabs ?? []);
   const refreshActivity = useCallback(
     () =>
       observeTabs().then(
-        (states) => setActivity(Object.fromEntries(Object.entries(states).map(([id, s]) => [id, s.activity]))),
+        (states) => {
+          setActivity(Object.fromEntries(Object.entries(states).map(([id, s]) => [id, s.activity])));
+          setAgents(Object.fromEntries(Object.entries(states).map(([id, s]) => [id, s.subagentsRunning])));
+        },
         (err: unknown) => reportError("Tab activity", err, { once: "observe-tabs" }),
       ),
     [],
@@ -801,6 +819,16 @@ function App() {
     for (const page of RUN_PAGES) {
       items.push({ id: `page:${page.id}`, group: "Runs", label: page.label, detail: page.detail, run: () => openRunPage(page.id) });
     }
+    if (active?.kind === "claude") {
+      const tabId = active.id;
+      items.push({
+        id: "page:swarm",
+        group: "Tabs",
+        label: "Open Swarm",
+        detail: "The sub-agents and hook events of this tab",
+        run: () => openSwarm(tabId),
+      });
+    }
     if (active?.runDir) {
       const runDir = active.runDir;
       items.push({
@@ -873,6 +901,8 @@ function App() {
             activeTabId={state.activeTabId}
             exited={exited}
             activity={activity}
+            agents={agents}
+            onAgentsClick={openSwarm}
             progress={progress}
             onActivityClick={(id) => setUsageTab((current) => (current === id ? null : id))}
             onSelect={select}
@@ -988,6 +1018,17 @@ function App() {
         {page === "dashboard" && (
           <ErrorBoundary key="dashboard" kind="page" onClose={() => setPage(null)}>
             <RunDashboard runs={runTabReadings} onClose={() => setPage(null)} />
+          </ErrorBoundary>
+        )}
+        {page === "swarm" && swarmTabSummary && (
+          <ErrorBoundary key={`swarm-${swarmTabSummary.id}`} kind="page" onClose={() => setPage(null)}>
+            <SwarmPage
+              tabId={swarmTabSummary.id}
+              label={swarmTabSummary.label}
+              runDir={swarmTabSummary.runDir ?? null}
+              configDir={ctx?.config.path ?? null}
+              onClose={() => setPage(null)}
+            />
           </ErrorBoundary>
         )}
         {page === "analytics" && (

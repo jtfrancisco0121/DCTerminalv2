@@ -1,0 +1,312 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FlightEvent, SessionView } from "../flight/types";
+import type { HookEvent, SubagentInfo, SwarmFeed, TabObservation } from "../run/observe";
+
+const handlers = new Map<string, () => void>();
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: () => void) => {
+    handlers.set(name, handler);
+    return () => handlers.delete(name);
+  }),
+}));
+
+const observeTab = vi.fn<(tabId: string) => Promise<TabObservation>>();
+const swarmTab = vi.fn<(tabId: string, sinceSeq?: number) => Promise<SwarmFeed>>();
+vi.mock("../run/observe", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../run/observe")>()),
+  observeTab: (tabId: string) => observeTab(tabId),
+  swarmTab: (tabId: string, sinceSeq?: number) => swarmTab(tabId, sinceSeq),
+}));
+
+const flightSession = vi.fn<(request: unknown) => Promise<SessionView>>();
+const flightContent = vi.fn<(target: unknown, ref: unknown) => Promise<{ text: string; redactions: number; policy: string }>>();
+vi.mock("../flight/api", () => ({
+  flightSession: (request: unknown) => flightSession(request),
+  flightContent: (target: unknown, ref: unknown) => flightContent(target, ref),
+}));
+
+const { SwarmPage } = await import("./SwarmPage");
+
+const NOW = Date.UTC(2026, 11, 5, 12, 0, 0);
+
+const agent = (over: Partial<SubagentInfo>): SubagentInfo => ({
+  toolUseId: "t1",
+  agentId: "a1",
+  agentType: "dcv2:implementer",
+  description: "Build PR1",
+  status: "running",
+  background: true,
+  startedMs: NOW - 125_000,
+  finishedMs: null,
+  parent: null,
+  model: "claude-sonnet-5",
+  totalTokens: 48_200,
+  costUsd: 0.21,
+  ...over,
+});
+
+const seen = (subagents: SubagentInfo[]): TabObservation => ({
+  hook: { activity: "working", lastEvent: "PreToolUse", updatedMs: NOW, subagentsRunning: 1, toolRunning: true, sessionId: "s-1" },
+  hooksActive: true,
+  hooksInstalled: true,
+  transcriptFound: true,
+  context: null,
+  subagents,
+  usage: {
+    stages: [],
+    agents: [],
+    totalTokens: 120_000,
+    totalCostUsd: 1.5,
+    minutes: 4,
+    messages: 9,
+  },
+  stall: null,
+});
+
+const event = (seq: number, severity: HookEvent["severity"], name = "PreToolUse", agentId: string | null = "a1"): HookEvent => ({
+  seq,
+  atMs: NOW - 60_000 + seq * 1000,
+  event: name,
+  agentId,
+  agentType: agentId ? "dcv2:implementer" : null,
+  toolName: "Bash",
+  toolUseId: null,
+  severity,
+});
+
+const AGENTS = [
+  agent({}),
+  agent({
+    toolUseId: "t2",
+    agentId: "a2",
+    agentType: "dcv2:pr-reviewer",
+    model: "claude-opus-5-5",
+    totalTokens: 9_000,
+    status: "completed",
+    startedMs: NOW - 300_000,
+    finishedMs: NOW - 240_000,
+  }),
+  agent({ toolUseId: "t3", agentId: "a3", agentType: "dcv2:memory-updater", status: "completed", totalTokens: 1_000 }),
+];
+const EVENTS = [event(1, "info", "SubagentStart"), event(2, "passed", "SubagentStop"), event(3, "warning", "PermissionRequest", null), event(4, "critical", "PostToolUseFailure")];
+
+const llmCall = (agentId: string, offset: number): FlightEvent =>
+  ({
+    schema: 1,
+    id: `e${offset}`,
+    trace: "tr",
+    session: "s-1",
+    agent: { id: agentId, parent: "main", kind: "subagent", type: null, role: null, pr: null },
+    provider: { name: "claude", version: null, model: null },
+    kind: "llm.call",
+    at: "2026-12-05T11:59:00Z",
+    span: null,
+    status: null,
+    name: null,
+    attrs: {},
+    usage: null,
+    content: { ref: { file: "/x/agent-a1.jsonl", offset, len: 10, sha256: "h" }, policy: "full", redactions: 0 },
+    derived: null,
+  }) as unknown as FlightEvent;
+
+const session = (policy: SessionView["policy"]): SessionView => ({
+  status: policy === "off" ? "off" : "ok",
+  trace: "tr",
+  policy,
+  agents: [],
+  failures: [],
+  page: { events: policy === "off" ? [] : [llmCall("a1", 1), llmCall("a1", 2)], nextCursor: null },
+  notices: [],
+});
+
+const flush = () => act(async () => {});
+
+function page(props: { runDir?: string | null; configDir?: string | null } = {}) {
+  return render(<SwarmPage tabId="tab-1" label="Claude · hub" configDir="/u/.claude" {...props} onClose={() => {}} />);
+}
+
+describe("SwarmPage", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    handlers.clear();
+    observeTab.mockReset().mockResolvedValue(seen(AGENTS));
+    swarmTab.mockReset().mockResolvedValue({ events: EVENTS, lastSeq: 4, gap: false });
+    flightSession.mockReset().mockResolvedValue(session("metadata"));
+    flightContent.mockReset().mockResolvedValue({ text: "All tests pass.", redactions: 0, policy: "full" });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("kpis_render", async () => {
+    page();
+    await flush();
+    const tiles = screen.getByRole("list", { name: "Swarm figures" });
+    const tile = (name: string) => within(tiles).getByText(name).closest("li")!.textContent;
+    expect(tile("Agents")).toContain("1 running");
+    expect(tile("Agents")).toContain("2 done");
+    expect(tile("Tokens")).toContain("120k");
+    expect(tile("Cost")).toContain("$1.50");
+    expect(tile("Cost")).toContain("estimate");
+    expect(tile("Events")).toContain("4");
+    expect(tile("Warnings + critical")).toContain("2");
+    expect(tile("Memory updates")).toContain("1");
+  });
+
+  it("agent_cards_show_role_model_tokens_time", async () => {
+    page();
+    await flush();
+    const cards = screen.getByRole("list", { name: "Agents" });
+    const implementer = within(cards).getByRole("button", { name: /^implementer/ });
+    expect(implementer.textContent).toContain("claude-sonnet-5");
+    expect(implementer.textContent).toContain("48k tokens");
+    expect(implementer.textContent).toContain("2 min");
+    expect(implementer.textContent).toContain("running");
+    const reviewer = within(cards).getByRole("button", { name: /^pr-reviewer/ });
+    expect(reviewer.textContent).toContain("claude-opus-5-5");
+    expect(reviewer.textContent).toContain("9k tokens");
+    expect(reviewer.textContent).toContain("1 min");
+    expect(reviewer.textContent).toContain("completed");
+  });
+
+  it("event_log_filters_by_severity", async () => {
+    page();
+    await flush();
+    const log = screen.getByRole("list", { name: "Event log" });
+    expect(within(log).getAllByRole("listitem")).toHaveLength(4);
+    const critical = screen.getByRole("button", { name: "Critical" });
+    fireEvent.click(critical);
+    expect(critical.getAttribute("aria-pressed")).toBe("true");
+    const rows = within(log).getAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.textContent).toContain("PostToolUseFailure");
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(within(log).getAllByRole("listitem")).toHaveLength(4);
+  });
+
+  it("refreshes_on_tab_state_push", async () => {
+    page();
+    await flush();
+    expect(swarmTab).toHaveBeenLastCalledWith("tab-1", undefined);
+    swarmTab.mockResolvedValueOnce({ events: [event(5, "critical", "StopFailure")], lastSeq: 5, gap: false });
+    await act(async () => handlers.get("tab-state")?.());
+    expect(swarmTab).toHaveBeenLastCalledWith("tab-1", 4);
+    const log = screen.getByRole("list", { name: "Event log" });
+    expect(within(log).getAllByRole("listitem")).toHaveLength(5);
+    expect(log.textContent).toContain("StopFailure");
+
+    // A gap: the page reads the whole feed again and keeps only that.
+    swarmTab
+      .mockResolvedValueOnce({ events: [], lastSeq: 900, gap: true })
+      .mockResolvedValueOnce({ events: [event(899, "info", "Stop"), event(900, "passed", "SubagentStop")], lastSeq: 900, gap: false });
+    await act(async () => handlers.get("tab-state")?.());
+    expect(swarmTab.mock.calls.slice(-2)).toEqual([
+      ["tab-1", 5],
+      ["tab-1", undefined],
+    ]);
+    expect(within(log).getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("refreshes_on_tab_state_push: an older response that resolves last never wins", async () => {
+    page();
+    await flush();
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => (resolve = r));
+      return { promise, resolve };
+    };
+    const olderSeen = deferred<TabObservation>();
+    const olderFeed = deferred<SwarmFeed>();
+    const newerSeen = deferred<TabObservation>();
+    const newerFeed = deferred<SwarmFeed>();
+    observeTab.mockImplementationOnce(() => olderSeen.promise).mockImplementationOnce(() => newerSeen.promise);
+    swarmTab.mockImplementationOnce(() => olderFeed.promise).mockImplementationOnce(() => newerFeed.promise);
+    await act(async () => handlers.get("tab-state")?.());
+    await act(async () => handlers.get("tab-state")?.());
+
+    // The newer call answers first, then the older one: the older answer is dropped.
+    newerSeen.resolve(seen(AGENTS));
+    newerFeed.resolve({ events: [event(5, "critical", "StopFailure")], lastSeq: 5, gap: false });
+    await flush();
+    olderSeen.resolve(seen([]));
+    olderFeed.resolve({ events: [], lastSeq: 4, gap: true });
+    await flush();
+
+    expect(screen.getAllByRole("button", { name: /^implementer/ }).length).toBeGreaterThan(0);
+    expect(within(screen.getByRole("list", { name: "Event log" })).getAllByRole("listitem")).toHaveLength(5);
+    swarmTab.mockResolvedValueOnce({ events: [], lastSeq: 5, gap: false });
+    await act(async () => handlers.get("tab-state")?.());
+    expect(swarmTab).toHaveBeenLastCalledWith("tab-1", 5);
+  });
+
+  it("plain_tab_without_run_works", async () => {
+    flightSession.mockResolvedValue(session("full"));
+    page({ runDir: null });
+    await flush();
+    await flush();
+    expect(screen.getByRole("heading", { name: /Swarm/ })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /^implementer/ }).length).toBeGreaterThan(0);
+    expect(flightSession).toHaveBeenCalledWith(expect.objectContaining({ configDir: "/u/.claude", sessionId: "s-1", agent: "a1" }));
+    expect(flightSession.mock.calls[0]![0]).not.toHaveProperty("runDir");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("plain_tab_without_run_works: no session yet reads no trace", async () => {
+    observeTab.mockResolvedValue({ ...seen([]), hook: null, usage: null });
+    swarmTab.mockResolvedValue({ events: [], lastSeq: 0, gap: false });
+    page({ runDir: null });
+    await flush();
+    expect(screen.getByText(/No sub-agent has started/)).toBeTruthy();
+    expect(flightSession).not.toHaveBeenCalled();
+  });
+
+  it("side_card_last_message_follows_capture_policy", async () => {
+    const card = async (policy: SessionView["policy"], text: string, redactions = 0) => {
+      flightSession.mockResolvedValue(session(policy));
+      flightContent.mockReset().mockResolvedValue({ text, redactions, policy });
+      const view = page();
+      await flush();
+      await flush();
+      const side = screen.getByRole("region", { name: "Selected agent" });
+      const task = within(side).getByText("Task").nextElementSibling?.textContent ?? "";
+      const out = { text: side.textContent ?? "", task, contentCalls: flightContent.mock.calls.length };
+      view.unmount();
+      return out;
+    };
+
+    const full = await card("full", "All tests pass.");
+    expect(full.text).toContain("All tests pass.");
+    expect(full.task).toBe("Build PR1");
+    expect(flightContent).toHaveBeenCalledWith(expect.objectContaining({ configDir: "/u/.claude", sessionId: "s-1" }), expect.objectContaining({ offset: 2 }));
+
+    const redacted = await card("redacted", "DB_PASSWORD=[redacted: secret]", 1);
+    expect(redacted.text).toContain("DB_PASSWORD=[redacted: secret]");
+    expect(redacted.text).toContain("1 redacted");
+    expect(redacted.task).toBe("Build PR1");
+
+    for (const policy of ["metadata", "off"] as const) {
+      const hidden = await card(policy, "should never show");
+      expect(hidden.text).not.toContain("should never show");
+      expect(hidden.text).toContain(`Hidden by the capture policy (${policy})`);
+      expect(hidden.contentCalls).toBe(0);
+      // The task description is the agent's prompt summary: hidden with the message.
+      expect(hidden.text).not.toContain("Build PR1");
+      expect(hidden.task).toBe("Hidden by the capture policy");
+    }
+  });
+
+  it("selecting another agent's card shows it in the side card", async () => {
+    page();
+    await flush();
+    const reviewer = screen.getByRole("button", { name: /^pr-reviewer/ });
+    fireEvent.click(reviewer);
+    await flush();
+    expect(reviewer.getAttribute("aria-pressed")).toBe("true");
+    const side = screen.getByRole("region", { name: "Selected agent" });
+    expect(side.textContent).toContain("pr-reviewer");
+    expect(flightSession).toHaveBeenLastCalledWith(expect.objectContaining({ agent: "a2" }));
+  });
+});

@@ -585,7 +585,19 @@
   },
   "run_worktrees": [],
   "pr_worktree_checks": [],
-  "observe_tabs": {},
+  "observe_tabs": {
+    "tab_run": {
+      "activity": "working",
+      "lastEvent": "PreToolUse",
+      "updatedMs": 1783000000000,
+      "subagentsRunning": 1,
+      "toolRunning": true,
+      "sessionId": "fake-session",
+      "activitySinceMs": 1783000000000,
+      "compacting": false,
+      "model": "opus"
+    }
+  },
   "flight_compare": {
     "a": {
       "runId": "r-20261022-1304",

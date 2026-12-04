@@ -156,11 +156,19 @@ describe("the app on the faked backend", () => {
     await escape();
     await settle();
 
+    // The Swarm page, from the run tab's "N agents" badge (the faked tab has a sub-agent running).
+    await open("swarm", async () => {
+      await click(await screen.findByRole("button", { name: /running in .*: open Swarm$/ }, { timeout: 5000 }));
+      await screen.findByRole("region", { name: "Selected agent" });
+    });
+    await escape();
+
     for (const [name, label] of [
       ["search traces", "Search traces"],
       ["compare", "Compare runs"],
       ["run dashboard", "Run dashboard"],
       ["run analytics", "Run analytics"],
+      ["swarm from the palette", "Open Swarm"],
     ] as const) {
       await open(name, () => viaPalette(label));
       await escape();
@@ -196,7 +204,7 @@ describe("the app on the faked backend", () => {
     // The memory panel is on the start screen once a folder with repos is chosen; it is part of that page.
     expect(opened.length).toBeGreaterThan(12);
     // The pages opened are named so a removed step shows in the failure.
-    expect(opened).toEqual(expect.arrayContaining(["start screen", "runs dialog", "resumed run panel", "trace", "export dialog", "compare", "eval dialog"]));
+    expect(opened).toEqual(expect.arrayContaining(["start screen", "runs dialog", "resumed run panel", "trace", "export dialog", "swarm", "compare", "eval dialog"]));
   }
 
   it("records a command the fake does not answer, even when the caller swallows it", async () => {
