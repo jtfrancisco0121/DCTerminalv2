@@ -1,0 +1,16 @@
+{
+  "session_id": "94c6af82-2722-4711-ab77-fb64ac03a64f",
+  "transcript_path": "/config/projects/-work-toy2/94c6af82-2722-4711-ab77-fb64ac03a64f.jsonl",
+  "cwd": "/work/toy",
+  "prompt_id": "7b2f118b-80b1-4162-8121-b47b887b636d",
+  "hook_event_name": "PostModelSwitch",
+  "from_model": "claude-haiku-5-5",
+  "to_model": "claude-sonnet-5-5",
+  "requested_model": "sonnet",
+  "source": "command",
+  "context_tokens": 0,
+  "prompt_cache_warm": false,
+  "cache_ttl": "1h",
+  "estimated_cache_write_usd": 0,
+  "pricing": "catalog"
+}

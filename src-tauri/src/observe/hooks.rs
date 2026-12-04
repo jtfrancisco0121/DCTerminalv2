@@ -1173,8 +1173,16 @@ mod af11_tests {
 
     #[test]
     fn every_recorded_fixture_reduces_to_kept_or_derived_keys_only() {
+        for version in ["claude-2.1.287", "claude-2.1.326"] {
+            every_fixture_reduces_to_kept_or_derived_keys_only(version);
+        }
+    }
+
+    fn every_fixture_reduces_to_kept_or_derived_keys_only(version: &str) {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/fixtures/claude-2.1.287/hooks");
+            .join("src/fixtures")
+            .join(version)
+            .join("hooks");
         let mut seen = 0;
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -1205,7 +1213,7 @@ mod af11_tests {
             }
             seen += 1;
         }
-        assert!(seen >= 16, "{seen} fixtures");
+        assert!(seen >= 16, "{version}: {seen} fixtures");
     }
 
     #[test]
@@ -1228,5 +1236,133 @@ mod af11_tests {
         state.apply(&json!({"hook_event_name": "PreCompact"}), 1);
         state.exited();
         assert!(!state.compacting);
+    }
+}
+
+/// Claude Code 2.1.326 (dcv2-001): the hook payloads recorded from one haiku
+/// run whose sub-agent used a tool, a `/compact` of it and a `/model` switch.
+#[cfg(test)]
+mod claude_2_1_326_tests {
+    use super::*;
+    use crate::observe::forward;
+
+    fn fixture(name: &str) -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/fixtures/claude-2.1.326/hooks")
+            .join(name);
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
+            .unwrap_or_else(|e| panic!("{path:?}: {e}"))
+    }
+
+    fn apply(state: &mut TabHookState, file: &str) {
+        state.apply(&forward::reduce(&fixture(file)), 10);
+    }
+
+    #[test]
+    fn fixtures_2_1_326_hook_payloads() {
+        // Each file is the event its name starts with, with the fields the app reads.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/fixtures/claude-2.1.326/hooks");
+        let mut events = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().to_string();
+            let payload = fixture(&name);
+            let event = name.split('.').next().unwrap().to_string();
+            assert_eq!(payload["hook_event_name"], event.as_str(), "{name}");
+            assert!(payload["session_id"].is_string(), "{name}");
+            events.push(event);
+        }
+        // Every registered event `-p` can fire was recorded; Notification,
+        // PermissionRequest and the two failure events need a live tab.
+        for event in EVENTS {
+            let live_only = [
+                "Notification",
+                "PermissionRequest",
+                "StopFailure",
+                "PostToolUseFailure",
+            ];
+            if !live_only.contains(event) {
+                assert!(events.iter().any(|e| e == event), "{event} not recorded");
+            }
+        }
+        assert_eq!(
+            fixture("SubagentStart.json")["agent_type"],
+            "dcv2:plan-reviewer"
+        );
+        assert!(fixture("Stop.json")["background_tasks"].is_array());
+        assert!(fixture("SubagentStop.json")["background_tasks"].is_array());
+        let post = forward::reduce(&fixture("PostToolUse.json"));
+        assert_eq!(post["tool_name"], "Agent");
+        assert!(!post.to_string().contains("Self-test only"), "{post}");
+        assert!(forward::reduce(&fixture("UserPromptSubmit.json"))
+            .get("prompt")
+            .is_none());
+
+        // The recorded session, in the order Claude Code sent it. On 2.1.326
+        // the sub-agent's report comes back as a second UserPromptSubmit.
+        let mut state = TabHookState::default();
+        for (file, want) in [
+            ("SessionStart.json", TabActivity::Waiting),
+            ("UserPromptSubmit.json", TabActivity::Working),
+            ("PreToolUse.json", TabActivity::Working),
+            ("SubagentStart.json", TabActivity::Working),
+            ("PreToolUse.subagent.json", TabActivity::Working),
+            ("PostToolUse.subagent.json", TabActivity::Working),
+            ("PostToolBatch.subagent.json", TabActivity::Working),
+            ("SubagentStop.json", TabActivity::Working),
+            ("PostToolUse.json", TabActivity::Working),
+            ("PostToolBatch.json", TabActivity::Working),
+            ("UserPromptSubmit.handback.json", TabActivity::Working),
+            ("Stop.json", TabActivity::Waiting),
+        ] {
+            apply(&mut state, file);
+            assert_eq!(state.activity, want, "{file}");
+        }
+        assert!(!state.tool_running);
+        assert_eq!(state.subagents_running, 0);
+
+        // `/compact`: an internal sub-agent stops (it never started) and a
+        // SessionStart (source `compact`) comes before PostCompact.
+        let mut state = TabHookState::default();
+        apply(&mut state, "PreCompact.json");
+        assert!(state.compacting);
+        apply(&mut state, "SubagentStop.compact.json");
+        assert_eq!(state.subagents_running, 0);
+        assert_eq!(fixture("SubagentStop.compact.json")["agent_type"], "");
+        apply(&mut state, "SessionStart.compact.json");
+        apply(&mut state, "PostCompact.json");
+        assert!(!state.compacting);
+
+        let mut state = TabHookState::default();
+        apply(&mut state, "PostModelSwitch.json");
+        assert_eq!(state.model.as_deref(), Some("claude-sonnet-5-5"));
+    }
+
+    /// dcv2-004 needs this: on 2.1.326 a tool hook fired inside a sub-agent
+    /// names that sub-agent; one fired by the main agent names none.
+    #[test]
+    fn subagent_tool_hooks_carry_agent_id() {
+        let start = fixture("SubagentStart.json");
+        let id = start["agent_id"].as_str().unwrap();
+        for file in [
+            "PreToolUse.subagent.json",
+            "PostToolUse.subagent.json",
+            "PostToolBatch.subagent.json",
+        ] {
+            let payload = fixture(file);
+            assert_eq!(payload["agent_id"], id, "{file}");
+            assert_eq!(payload["agent_type"], "dcv2:plan-reviewer", "{file}");
+            assert_eq!(
+                forward::reduce(&payload)["agent_id"],
+                id,
+                "{file} is forwarded"
+            );
+        }
+        assert_eq!(fixture("PreToolUse.subagent.json")["tool_name"], "Read");
+        for file in ["PreToolUse.json", "PostToolUse.json", "PostToolBatch.json"] {
+            let payload = fixture(file);
+            assert!(payload.get("agent_id").is_none(), "{file}");
+            assert!(payload.get("agent_type").is_none(), "{file}");
+        }
     }
 }

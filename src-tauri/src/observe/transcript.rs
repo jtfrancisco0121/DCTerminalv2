@@ -515,6 +515,10 @@ mod tests {
 
     /// A copy of the recorded config folder, so a test never reads ~/.claude*.
     fn recorded_session(dir: &TempDir) -> PathBuf {
+        recorded_session_of(dir, &fixture_root(), SID)
+    }
+
+    fn recorded_session_of(dir: &TempDir, root: &Path, sid: &str) -> PathBuf {
         fn copy(from: &Path, to: &Path) {
             std::fs::create_dir_all(to).unwrap();
             for entry in std::fs::read_dir(from).unwrap().flatten() {
@@ -526,11 +530,8 @@ mod tests {
                 }
             }
         }
-        copy(
-            &fixture_root().join("projects"),
-            &dir.join("config/projects"),
-        );
-        crate::claude_session_log::find_session_log(&dir.join("config"), SID).unwrap()
+        copy(&root.join("projects"), &dir.join("config/projects"));
+        crate::claude_session_log::find_session_log(&dir.join("config"), sid).unwrap()
     }
 
     #[test]
@@ -575,6 +576,47 @@ mod tests {
             before,
             "nothing read twice"
         );
+    }
+
+    fn fixture_root_2_1_326() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/claude-2.1.326")
+    }
+
+    /// dcv2-001: the session log recorded on 2.1.326, whose sub-agent used
+    /// Read and handed back with SubagentHandback.
+    #[test]
+    fn fixtures_2_1_326_session_log() {
+        let dir = TempDir::new("transcript_fixture_2_1_326");
+        let sid = "e20f332a-71c8-464c-ab47-da521d623152";
+        let file = recorded_session_of(&dir, &fixture_root_2_1_326(), sid);
+        let mut tracker = SessionTracker::for_file(file);
+        tracker.poll();
+        let subs = tracker.subagents();
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0].agent_type, "dcv2:plan-reviewer");
+        assert_eq!(subs[0].status, "completed");
+        assert_eq!(subs[0].agent_id.as_deref(), Some("a4a4dc8e92e279507"));
+        assert!(!subs[0].background);
+        let summary = tracker.summary(&[], "plan");
+        let names: Vec<&str> = summary.agents.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, [ORCHESTRATOR, "plan-reviewer"]);
+        // Claude Code's own `cost-state` line is the reference for the estimate.
+        let cost_state = std::fs::read_to_string(tracker.session_file.as_ref().unwrap())
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|v| v["type"] == "cost-state")
+            .unwrap();
+        let claude = cost_state["totalCostUSD"].as_f64().unwrap();
+        let ours = summary.total_cost_usd.unwrap();
+        assert!(
+            (ours - claude).abs() / claude < 0.02,
+            "ours {ours} vs Claude {claude}"
+        );
+        let context = tracker.context().unwrap();
+        assert_eq!(context.model, "claude-haiku-5-5");
+        assert_eq!(context.window, 1_000_000, "the window 2.1.326 reports");
+        assert!(!context.warn && context.used > 0);
     }
 
     fn assistant(id: &str, at: &str, input: u64, out: u64) -> Value {
@@ -782,16 +824,18 @@ mod tests {
 
     #[test]
     fn no_claude_fixture_file_holds_an_identity_a_secret_or_a_foreign_path() {
+        for root in [fixture_root(), fixture_root_2_1_326()] {
+            fixture_is_clean(&root);
+        }
+    }
+
+    fn fixture_is_clean(root: &Path) {
         let mut files = Vec::new();
-        fixture_files(&fixture_root(), &mut files);
+        fixture_files(root, &mut files);
         assert!(files.len() >= 12, "fixtures found: {}", files.len());
         let mut failures = Vec::new();
         for file in files {
-            let name = file
-                .strip_prefix(fixture_root())
-                .unwrap()
-                .display()
-                .to_string();
+            let name = file.strip_prefix(root).unwrap().display().to_string();
             let raw = std::fs::read_to_string(&file).unwrap();
             let whole = serde_json::from_str::<Value>(&raw).ok();
             // One JSON document, or one per line (jsonl); a line that is not

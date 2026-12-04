@@ -226,6 +226,8 @@ mod tests {
 
     const SELFTEST: &str = "de6a6329-de0f-49da-960b-f50fed9236e4";
     const FAILING: &str = "5b0d6e0e-3a52-4c61-9d1f-7a2c4e8b9f10";
+    /// The session recorded on Claude Code 2.1.326 (dcv2-001).
+    const SELFTEST_326: &str = "e20f332a-71c8-464c-ab47-da521d623152";
 
     #[test]
     fn the_recorded_session_is_main_with_one_plan_reviewer_and_no_failures() {
@@ -498,7 +500,7 @@ mod tests {
 
     #[test]
     fn every_derived_fact_has_a_label_and_evidence() {
-        for session in [SELFTEST, FAILING] {
+        for session in [SELFTEST, FAILING, SELFTEST_326] {
             let (events, metas) = recorded(session);
             let mut all: Vec<Derived> = spans(&events).into_iter().map(|s| s.derived).collect();
             for f in derive::failures_with_repeats(&events) {

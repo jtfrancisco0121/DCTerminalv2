@@ -43,6 +43,10 @@ const TABLE: &[(&str, Price, u64)] = &[
     ("sonnet-4-6", price(3.0, 15.0, 0.30), 1_000_000),
     ("sonnet-4", price(3.0, 15.0, 0.30), 200_000),
     ("sonnet", price(3.0, 15.0, 0.30), 200_000),
+    // Haiku 5.5. Claude Code does not state these prices: they are fitted to the
+    // costUSD and token counts of the session recorded on 2.1.326. Only the 1M
+    // window is stated (contextWindow, fixtures/claude-2.1.326/selftest-stream.jsonl line 18).
+    ("haiku-5", price(0.10, 0.50, 0.01), 1_000_000),
     ("haiku", price(1.0, 5.0, 0.10), 200_000),
 ];
 
@@ -154,6 +158,19 @@ mod tests {
         assert_eq!(price_for("claude-opus-4-1-20250805").unwrap().input, 15.0);
         assert_eq!(price_for("claude-opus-4-20250514").unwrap().output, 75.0);
         assert_eq!(price_for("claude-opus-4-5").unwrap().input, 5.0);
+    }
+
+    /// Claude Code 2.1.326 runs `haiku` as claude-haiku-5-5. The prices are
+    /// fitted to the recorded session's costUSD and token counts (Claude Code
+    /// does not state them); the 1M window is stated in the self-test stream.
+    #[test]
+    fn haiku_5_5_is_priced_and_sized_as_claude_code_2_1_326_reports_it() {
+        let p = price_for("claude-haiku-5-5").unwrap();
+        assert_eq!((p.input, p.output, p.cache_read), (0.10, 0.50, 0.01));
+        assert_eq!(context_window("claude-haiku-5-5"), 1_000_000);
+        // The older haiku keeps its own price and window.
+        assert_eq!(price_for("claude-haiku-4-5-20251001").unwrap().input, 1.0);
+        assert_eq!(context_window("claude-haiku-4-5"), 200_000);
     }
 
     #[test]
