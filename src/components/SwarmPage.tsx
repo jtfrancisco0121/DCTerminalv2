@@ -54,24 +54,40 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
   const [filter, setFilter] = useState<Severity | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [last, setLast] = useState<LastMessage>({ state: "none" });
+  // The capture policy of the selected agent's trace; null until read (the task stays hidden meanwhile).
+  const [policy, setPolicy] = useState<CapturePolicy | null>(null);
   const lastSeq = useRef<number | undefined>(undefined);
+  // Each refresh takes a number; only the newest one started may apply its answer, and none after unmount.
+  const refreshes = useRef(0);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
 
   // The page takes the keyboard from a terminal underneath (Escape must not reach it).
   const pageRef = useRef<HTMLElement>(null);
   useEffect(() => pageRef.current?.focus(), []);
 
   const refresh = useCallback(async () => {
+    const call = ++refreshes.current;
+    const current = () => live.current && call === refreshes.current;
     try {
       const since = lastSeq.current;
       const [observed, delta] = await Promise.all([observeTab(tabId), swarmTab(tabId, since)]);
+      if (!current()) return;
       // A gap (events dropped in between, or a stale cursor): read the whole feed again.
       const gap = delta.gap && since !== undefined;
       const feed = gap ? await swarmTab(tabId) : delta;
+      if (!current()) return;
       lastSeq.current = feed.lastSeq;
       setSeen(observed);
       setEvents((kept) => mergeFeed(kept, feed, since === undefined || gap));
       setError(null);
     } catch (err) {
+      if (!current()) return;
       setError(String(err));
       reportError("Swarm", err, { once: `swarm-${tabId}` });
     }
@@ -94,15 +110,18 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
   useEffect(() => {
     if (!chosenId || !target) {
       setLast({ state: "none" });
+      setPolicy(null);
       return;
     }
     let live = true;
     setLast({ state: "reading" });
+    setPolicy(null);
     (async () => {
       let cursor: string | undefined;
       let found: FlightEvent | null = null;
       for (let i = 0; i < MAX_PAGES; i++) {
         const view = await flightSession({ ...target, agent: chosenId, pageSize: 1000, ...(cursor ? { cursor } : {}) });
+        if (live) setPolicy(view.policy);
         const mode = lastMessageMode(view.policy);
         if (mode === "hidden") return { state: "hidden", policy: view.policy } as const;
         found = lastMessageEvent(view.page.events, chosenId) ?? found;
@@ -263,7 +282,13 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
                 <dt>Time</dt>
                 <dd className="num">{elapsedText(chosen, now)}</dd>
                 <dt>Task</dt>
-                <dd>{chosen.description ?? "—"}</dd>
+                <dd>
+                  {policy === null
+                    ? "—"
+                    : lastMessageMode(policy) === "hidden"
+                      ? "Hidden by the capture policy"
+                      : (chosen.description ?? "—")}
+                </dd>
                 <dt>Spawned by</dt>
                 <dd>{chosen.parent ?? "main session"}</dd>
               </dl>
