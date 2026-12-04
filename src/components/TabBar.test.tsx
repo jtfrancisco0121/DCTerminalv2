@@ -546,3 +546,35 @@ describe("TabBar overflow", () => {
     expect(row.style.getPropertyValue("--tab-view")).toBe("138px");
   });
 });
+
+describe("TabBar", () => {
+  it("agents_badge_opens_swarm", () => {
+    const onAgentsClick = vi.fn();
+    const props = {
+      tabs: [tab("a", "Claude · a"), tab("b", "Claude · b"), tab("c", "Shell · c", "shell")],
+      activeTabId: "a",
+      exited: new Set<string>(),
+      onSelect: vi.fn(),
+      onClose: vi.fn(),
+      onRename: vi.fn(),
+      onNew: vi.fn(),
+    };
+    const view = render(<TabBar {...props} agents={{ a: 2, b: 0 }} onAgentsClick={onAgentsClick} />);
+    // Only while sub-agents run: tab a has a badge, b (none running) and c (no hook state) do not.
+    const badges = screen.getAllByRole("button", { name: /agents? running/ });
+    expect(badges).toHaveLength(1);
+    expect(badges[0]!.textContent).toBe("2 agents");
+    expect(badges[0]!.getAttribute("aria-label")).toBe("2 agents running in Claude · a: open Swarm");
+    fireEvent.click(badges[0]!);
+    expect(onAgentsClick).toHaveBeenCalledWith("a");
+    expect(props.onSelect).not.toHaveBeenCalled();
+
+    view.rerender(<TabBar {...props} agents={{ a: 1 }} onAgentsClick={onAgentsClick} />);
+    expect(screen.getByRole("button", { name: /agents? running/ }).textContent).toBe("1 agent");
+    view.rerender(<TabBar {...props} agents={{ a: 0 }} onAgentsClick={onAgentsClick} />);
+    expect(screen.queryByRole("button", { name: /agents? running/ })).toBeNull();
+    // No opener: no badge.
+    view.rerender(<TabBar {...props} agents={{ a: 3 }} />);
+    expect(screen.queryByRole("button", { name: /agents? running/ })).toBeNull();
+  });
+});

@@ -33,6 +33,10 @@ type Props = {
   onCloseMany?: (tabIds: string[]) => void;
   /** Context menu: split the tab (absent: the items are disabled). */
   onSplit?: (tabId: string, direction: "right" | "down") => void;
+  /** Tab id → its running sub-agents (hook state `subagentsRunning`). */
+  agents?: Readonly<Record<string, number>>;
+  /** The "N agents" badge, shown while sub-agents run: opens the tab's Swarm page (absent: no badge). */
+  onAgentsClick?: (tabId: string) => void;
 };
 
 type MenuHandlers = Pick<Props, "onMove" | "onDuplicate" | "onReveal" | "onCloseMany" | "onSplit"> & {
@@ -103,7 +107,7 @@ export function tabMenuItems(tabs: readonly TabSummary[], tabId: string, handler
 type Drag = { id: string; startX: number; dx: number; active: boolean; index: number; marker: number | null; cancelled: boolean };
 
 /** The window's tabs: click to show, double-click to rename, × to close, + for a new one. */
-export function TabBar({ tabs, activeTabId, exited, onSelect, onClose, onRename, onNew, activity, progress, onActivityClick, onMove, onDuplicate, onReveal, onCloseMany, onSplit }: Props) {
+export function TabBar({ tabs, activeTabId, exited, onSelect, onClose, onRename, onNew, activity, progress, onActivityClick, onMove, onDuplicate, onReveal, onCloseMany, onSplit, agents, onAgentsClick }: Props) {
   const [editing, setEditing] = useState<{ id: string; value: string } | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [menu, setMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
@@ -241,6 +245,7 @@ export function TabBar({ tabs, activeTabId, exited, onSelect, onClose, onRename,
             : activity?.[tab.id];
           const showDot = Boolean(shown) && shown !== "unknown";
           const clickableDot = Boolean(onActivityClick) && tab.kind === "claude" && !tab.role;
+          const running = onAgentsClick ? (agents?.[tab.id] ?? 0) : 0;
           return (
             <div
               key={tab.id}
@@ -328,6 +333,17 @@ export function TabBar({ tabs, activeTabId, exited, onSelect, onClose, onRename,
                   aria-label={`Claude ${shown!}: show usage`}
                   onClick={() => onActivityClick!(tab.id)}
                 />
+              )}
+              {running > 0 && (
+                <button
+                  type="button"
+                  className="pill tone-running tab-agents"
+                  aria-label={`${running} ${running === 1 ? "agent" : "agents"} running in ${tab.label}: open Swarm`}
+                  title="Open the Swarm page"
+                  onClick={() => onAgentsClick!(tab.id)}
+                >
+                  {running} {running === 1 ? "agent" : "agents"}
+                </button>
               )}
               {run && (
                 <span
