@@ -188,6 +188,12 @@ export function installFakeBackend(
         const readings = fakeAnswer(command, fixtures) as Array<{ tabId: string }>;
         return readings.filter((r) => openedTabs.some((t) => t.id === r.tabId));
       }
+      case "hub_tab": {
+        // A run tab's folder is a run folder, never a hub root: only the other tabs show the toy hub, so the Swarm
+        // page draws both graphs (the run's agents, and the hub's lanes round its main session).
+        const tab = openedTabs.find((t) => t.id === String(args?.tabId));
+        return tab?.runDir ? { hub: null } : fakeAnswer(command, fixtures);
+      }
       case "paths_exist": {
         // The fixture's hits for the candidates asked for: a faked file is linked, anything else is not.
         const asked = new Set((args?.candidates as string[] | undefined) ?? []);

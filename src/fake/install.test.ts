@@ -200,6 +200,15 @@ describe("the faked tab list", () => {
     expect(state.activeTabId).toBe(again.id);
   });
 
+  it("hub_tab: a run tab is no hub; a plain Claude tab is the toy hub", async () => {
+    const internals = installed();
+    const run = ((await internals.invoke("resume_run", { windowId: "main", runDir: "/x" })) as { tab: Tab }).tab;
+    const plain = (await internals.invoke("new_tab", { windowId: "main", cwd: "/fake/work/toy-hub", kind: "claude" })) as Tab;
+    expect(await internals.invoke("hub_tab", { tabId: run.id })).toEqual({ hub: null });
+    const hub = (await internals.invoke("hub_tab", { tabId: plain.id })) as { hub: { name: string } | null };
+    expect(hub.hub?.name).toBe("toy-hub");
+  });
+
   it("run_tabs reads the resumed run tab with a stage word, and nothing before it opens", async () => {
     const internals = installed();
     expect(await internals.invoke("run_tabs")).toEqual([]);

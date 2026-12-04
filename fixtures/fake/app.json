@@ -161,7 +161,7 @@
       "activity": "working",
       "lastEvent": "PreToolUse",
       "updatedMs": 1783000000000,
-      "subagentsRunning": 1,
+      "subagentsRunning": 2,
       "toolRunning": true,
       "sessionId": "fake-session",
       "activitySinceMs": 1783000000000,
@@ -221,6 +221,20 @@
         "model": "claude-haiku-5-5",
         "totalTokens": 6400,
         "costUsd": 0.01
+      },
+      {
+        "toolUseId": "toolu_fake4",
+        "agentId": "agent-fake4",
+        "agentType": "Explore",
+        "description": "Find the PR1 tests",
+        "status": "running",
+        "background": false,
+        "startedMs": 1783000020000,
+        "finishedMs": null,
+        "parent": "agent-fake1",
+        "model": "claude-haiku-5-5",
+        "totalTokens": 3100,
+        "costUsd": 0.0
       }
     ],
     "usage": {

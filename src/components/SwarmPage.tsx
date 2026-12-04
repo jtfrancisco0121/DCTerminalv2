@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flightContent, flightSession } from "../flight/api";
 import type { CapturePolicy, FlightEvent, TraceTarget } from "../flight/types";
 import { TAB_STATE_EVENT, usePushRefresh } from "../run/events";
+import { hubGraph, tabGraph } from "../run/graph";
 import { hubTab, type HubView as HubData } from "../run/hub";
 import { costText, observeTab, swarmTab, tokensText, type HookEvent, type Severity, type TabObservation } from "../run/observe";
 import {
@@ -20,6 +21,7 @@ import { ESTIMATE_NOTE } from "../run/words";
 import { reportError } from "../uiErrors";
 import { HubView } from "./HubView";
 import { Pill } from "./Pill";
+import { SwarmGraph } from "./SwarmGraph";
 
 /** Pages of the agent's trace read at most to find its last message (1000 events each). */
 const MAX_PAGES = 5;
@@ -46,8 +48,9 @@ const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-dig
 
 /**
  * The Swarm page (Swarm S3): one Claude tab's sub-agents and hook events, live. A page over the workspace like the
- * run dashboard; it works for a plain Claude tab as well as a run tab. List first: tiles, agent cards, the event log
- * with severity filters, and a side card for the selected agent whose last message follows the capture policy.
+ * run dashboard; it works for a plain Claude tab as well as a run tab. Tiles, the agent graph (dcv2-006; a hub tab's
+ * graph puts its folder agents, role runs and trail round the main session), the agent cards as the list view, the
+ * event log with severity filters, and a side card for the selected agent whose last message follows the capture policy.
  */
 export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
   const [seen, setSeen] = useState<TabObservation | null>(null);
@@ -171,6 +174,23 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
     // `target` is rebuilt each render; its key says when it changed.
   }, [chosenId, targetKey]);
 
+  const activity = seen?.hook?.activity ?? null;
+  const graphInput = useMemo(
+    () => (hub ? hubGraph(hub, agents, label, activity) : tabGraph(label, activity, agents)),
+    [hub, agents, label, activity],
+  );
+
+  // The graph's "+N more" node: the list (the hub's lanes on a hub tab, else the agent cards) has every agent.
+  const showList = () => {
+    const list = pageRef.current?.querySelector<HTMLElement>(hub ? ".swarm-hub" : ".swarm-cards");
+    list?.scrollIntoView?.({ block: "start" });
+    if (!list) return;
+    // The first agent card; on a hub, the hub's section itself (its lanes hold no buttons).
+    const target = hub ? list : (list.querySelector<HTMLElement>("button") ?? list);
+    if (!target.hasAttribute("tabindex") && target.tagName !== "BUTTON") target.setAttribute("tabindex", "-1");
+    target.focus();
+  };
+
   const kpis = swarmKpis(seen, events);
   const now = Date.now();
   const shown = filter ? events.filter((e) => e.severity === filter) : events;
@@ -221,10 +241,9 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
         </li>
       </ul>
 
-      {hub && <HubView view={hub} subagents={agents} label={label} activity={seen?.hook?.activity ?? null} />}
-
       <div className="swarm-body">
         <div className="swarm-main">
+          <SwarmGraph input={graphInput} events={events} selected={chosen ? agentKey(chosen) : null} onSelect={setSelected} onMore={showList} />
           <h3>Agents</h3>
           {seen !== null && agents.length === 0 && <p className="hint">No sub-agent has started in this tab.</p>}
           <ul className="run-cards swarm-cards" aria-label="Agents">
@@ -327,6 +346,9 @@ export function SwarmPage({ tabId, label, runDir, configDir, onClose }: Props) {
           )}
         </aside>
       </div>
+
+      {/* The hub's lanes and log: the list view of the hub graph above. */}
+      {hub && <HubView view={hub} subagents={agents} label={label} activity={activity} />}
     </section>
   );
 }

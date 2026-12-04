@@ -318,6 +318,66 @@ describe("SwarmPage", () => {
     expect(flightSession).toHaveBeenLastCalledWith(expect.objectContaining({ agent: "a2" }));
   });
 
+  it("SwarmGraph.click_node_opens_side_card", async () => {
+    page();
+    await flush();
+    const graph = screen.getByRole("group", { name: "Agent graph" });
+    const reviewer = within(graph).getByRole("button", { name: "Agent pr-reviewer, Passed" });
+    fireEvent.click(reviewer);
+    await flush();
+    // The page's own selection and side card: the graph node and the agent card agree, and there is one side card.
+    expect(reviewer.getAttribute("aria-pressed")).toBe("true");
+    expect(within(screen.getByRole("list", { name: "Agents" })).getByRole("button", { name: /^pr-reviewer/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getAllByRole("region", { name: "Selected agent" })).toHaveLength(1);
+    expect(screen.getByRole("region", { name: "Selected agent" }).textContent).toContain("pr-reviewer");
+    expect(flightSession).toHaveBeenLastCalledWith(expect.objectContaining({ agent: "a2" }));
+    // And back the other way: a card selects its node.
+    fireEvent.click(within(screen.getByRole("list", { name: "Agents" })).getByRole("button", { name: /^implementer/ }));
+    await flush();
+    expect(within(graph).getByRole("button", { name: "Agent implementer, Working" }).getAttribute("aria-pressed")).toBe("true");
+    expect(reviewer.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("the graph's '+N more' node takes the keyboard to the agent list", async () => {
+    observeTab.mockResolvedValue(seen(Array.from({ length: 40 }, (_, i) => agent({ agentId: `x${i}`, toolUseId: `tx${i}`, status: "completed" }))));
+    page();
+    await flush();
+    fireEvent.click(within(screen.getByRole("group", { name: "Agent graph" })).getByRole("button", { name: /^Show \d+ more agents/ }));
+    const cards = screen.getByRole("list", { name: "Agents" });
+    expect(cards.contains(document.activeElement)).toBe(true);
+  });
+
+  it("a hub tab's graph puts the folder agents, role runs and trail round the main session", async () => {
+    const hub: HubView = {
+      name: "toy-hub",
+      release: "1.2.0",
+      tested: true,
+      versionNote: null,
+      policy: "metadata",
+      folders: [{ folder: "projects/alpha", name: "alpha", agentType: "alpha" }],
+      roleRuns: [{ time: null, atMs: 1, role: "reviewer", folder: null, provider: null, model: null, exit: 0, secs: 3, severity: "passed" }],
+      trail: [{ kind: "journal", atMs: 2, folder: "projects/alpha", sha: null, text: null }],
+      events: [],
+      eventsFound: false,
+    };
+    hubTab.mockResolvedValue({ hub });
+    observeTab.mockResolvedValue(seen([agent({ toolUseId: "t9", agentId: "a9", agentType: "alpha", status: "running" })]));
+    page();
+    await flush();
+    const graph = screen.getByRole("group", { name: "Agent graph" });
+    const names = within(graph).getAllByRole("button").map((b) => b.getAttribute("aria-label"));
+    expect(names).toEqual([
+      "Main session Claude · hub, Working",
+      "Folder agent alpha, Working",
+      "Journal projects/alpha, Passed",
+      "Role run reviewer, Passed",
+    ]);
+    // The folder node opens its running agent in the side card.
+    fireEvent.click(within(graph).getByRole("button", { name: "Folder agent alpha, Working" }));
+    await flush();
+    expect(flightSession).toHaveBeenLastCalledWith(expect.objectContaining({ agent: "a9" }));
+  });
+
   it("hub_detected_from_tab_cwd: a hub tab shows the hub view, and keeps it live", async () => {
     const hub: HubView = {
       name: "toy-hub",
