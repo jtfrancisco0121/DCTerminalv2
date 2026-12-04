@@ -1021,6 +1021,69 @@ fn table() -> BTreeMap<&'static str, Sample> {
         ]),
     );
     t.insert(
+        "hub_tab",
+        of(crate::observe::hub::HubTab {
+            hub: Some(crate::observe::hub::HubView {
+                name: "toy-hub".into(),
+                release: Some("1.2.0".into()),
+                tested: true,
+                version_note: Some("hub version not tested".into()),
+                policy: crate::flight::schema::CapturePolicy::Full,
+                folders: vec![crate::observe::hub::HubFolder {
+                    folder: "projects/alpha".into(),
+                    name: "alpha".into(),
+                    agent_type: "alpha".into(),
+                }],
+                role_runs: vec![crate::observe::hub::RoleRun {
+                    time: "2026-01-15T08:00:00Z".into(),
+                    at_ms: Some(1),
+                    role: "reviewer".into(),
+                    folder: "projects/alpha".into(),
+                    provider: "toyai".into(),
+                    model: "toy-large".into(),
+                    exit: 0,
+                    secs: Some(1),
+                    severity: crate::observe::swarm::Severity::Passed,
+                }],
+                trail: vec![crate::observe::hub::TrailItem {
+                    kind: "journal".into(),
+                    at_ms: 1,
+                    folder: Some("projects/alpha".into()),
+                    sha: Some("1a2b3c4".into()),
+                    text: Some("t".into()),
+                }],
+                events: vec![crate::observe::hub::HubEvent {
+                    seq: 1,
+                    time: "2026-01-15T08:00:00Z".into(),
+                    at_ms: Some(1),
+                    from: "main".into(),
+                    to: "projects/alpha".into(),
+                    kind: "note".into(),
+                    severity: crate::observe::swarm::Severity::Info,
+                    lane: "you".into(),
+                    text: Some("t".into()),
+                    repo: Some("widgets".into()),
+                    branch: Some("toy/widget".into()),
+                }],
+                events_found: true,
+            }),
+        })
+        .nullable(&[
+            "hub",
+            "hub.release",
+            "hub.versionNote",
+            "hub.roleRuns[].atMs",
+            "hub.roleRuns[].secs",
+            "hub.trail[].folder",
+            "hub.trail[].sha",
+            "hub.trail[].text",
+            "hub.events[].atMs",
+            "hub.events[].text",
+            "hub.events[].repo",
+            "hub.events[].branch",
+        ]),
+    );
+    t.insert(
         "observe_tabs",
         of(BTreeMap::from([(
             "tab_1".to_string(),

@@ -291,5 +291,133 @@
     ],
     "lastSeq": 12,
     "gap": false
+  },
+  "hub_tab": {
+    "hub": {
+      "name": "toy-hub",
+      "release": "1.2.0",
+      "tested": true,
+      "versionNote": null,
+      "policy": "full",
+      "folders": [
+        {
+          "folder": "projects/alpha",
+          "name": "alpha",
+          "agentType": "alpha"
+        },
+        {
+          "folder": "projects/beta",
+          "name": "beta",
+          "agentType": "beta"
+        },
+        {
+          "folder": "ops/gamma",
+          "name": "gamma",
+          "agentType": "ops-gamma"
+        }
+      ],
+      "roleRuns": [
+        {
+          "time": "2026-07-02T07:40:00Z",
+          "atMs": 1782978000000,
+          "role": "reviewer",
+          "folder": "projects/alpha",
+          "provider": "toyai",
+          "model": "toy-large",
+          "exit": 0,
+          "secs": 42,
+          "severity": "passed"
+        },
+        {
+          "time": "2026-07-02T08:10:00Z",
+          "atMs": 1782979800000,
+          "role": "researcher",
+          "folder": "projects/beta",
+          "provider": "toyai",
+          "model": "toy-small",
+          "exit": 1,
+          "secs": 7,
+          "severity": "critical"
+        }
+      ],
+      "trail": [
+        {
+          "kind": "journal",
+          "atMs": 1782981000000,
+          "folder": "projects/alpha",
+          "sha": null,
+          "text": "Started the widget story on a branch."
+        },
+        {
+          "kind": "commit",
+          "atMs": 1782984600000,
+          "folder": null,
+          "sha": "1a2b3c4",
+          "text": "sync toy notes"
+        },
+        {
+          "kind": "journal",
+          "atMs": 1782988200000,
+          "folder": "ops/gamma",
+          "sha": null,
+          "text": "Checked the toy backup; all green."
+        }
+      ],
+      "events": [
+        {
+          "seq": 1,
+          "time": "2026-07-02T08:20:00Z",
+          "atMs": 1782980400000,
+          "from": "main",
+          "to": "projects/alpha",
+          "kind": "note",
+          "severity": "info",
+          "lane": "you",
+          "text": "Please start the widget story.",
+          "repo": null,
+          "branch": null
+        },
+        {
+          "seq": 2,
+          "time": "2026-07-02T09:30:00Z",
+          "atMs": 1782984600000,
+          "from": "projects/alpha",
+          "to": "main",
+          "kind": "pushed",
+          "severity": "passed",
+          "lane": "writes",
+          "text": "Pushed the widget branch.",
+          "repo": "widgets",
+          "branch": "toy/widget"
+        },
+        {
+          "seq": 3,
+          "time": "2026-07-02T10:00:00Z",
+          "atMs": 1782986400000,
+          "from": "projects/beta",
+          "to": "main",
+          "kind": "idle",
+          "severity": "info",
+          "lane": "agents",
+          "text": "Gadget review done.",
+          "repo": null,
+          "branch": null
+        },
+        {
+          "seq": 4,
+          "time": "2026-07-02T10:30:00Z",
+          "atMs": 1782988200000,
+          "from": "ops/gamma",
+          "to": "main",
+          "kind": "quiet",
+          "severity": "warning",
+          "lane": "agents",
+          "text": "Missed a check-in.",
+          "repo": null,
+          "branch": null
+        }
+      ],
+      "eventsFound": true
+    }
   }
 }
