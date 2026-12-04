@@ -582,6 +582,43 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/claude-2.1.326")
     }
 
+    /// dcv2-001: the session log recorded on 2.1.326, whose sub-agent used
+    /// Read and handed back with SubagentHandback.
+    #[test]
+    fn fixtures_2_1_326_session_log() {
+        let dir = TempDir::new("transcript_fixture_2_1_326");
+        let sid = "e20f332a-71c8-464c-ab47-da521d623152";
+        let file = recorded_session_of(&dir, &fixture_root_2_1_326(), sid);
+        let mut tracker = SessionTracker::for_file(file);
+        tracker.poll();
+        let subs = tracker.subagents();
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0].agent_type, "dcv2:plan-reviewer");
+        assert_eq!(subs[0].status, "completed");
+        assert_eq!(subs[0].agent_id.as_deref(), Some("a4a4dc8e92e279507"));
+        assert!(!subs[0].background);
+        let summary = tracker.summary(&[], "plan");
+        let names: Vec<&str> = summary.agents.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, [ORCHESTRATOR, "plan-reviewer"]);
+        // Claude Code's own `cost-state` line is the reference for the estimate.
+        let cost_state = std::fs::read_to_string(tracker.session_file.as_ref().unwrap())
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|v| v["type"] == "cost-state")
+            .unwrap();
+        let claude = cost_state["totalCostUSD"].as_f64().unwrap();
+        let ours = summary.total_cost_usd.unwrap();
+        assert!(
+            (ours - claude).abs() / claude < 0.02,
+            "ours {ours} vs Claude {claude}"
+        );
+        let context = tracker.context().unwrap();
+        assert_eq!(context.model, "claude-haiku-5-5");
+        assert_eq!(context.window, 1_000_000, "the window 2.1.326 reports");
+        assert!(!context.warn && context.used > 0);
+    }
+
     fn assistant(id: &str, at: &str, input: u64, out: u64) -> Value {
         json!({"type": "assistant", "timestamp": at, "message": {"id": id, "model": "claude-opus-5-5",
             "content": [{"type": "text"}],
