@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { flightContent, flightReplayFile, flightReplayTrack, flightSession } from "../flight/api";
 import { ORCHESTRATION } from "../flight/types";
 import type {
@@ -287,7 +287,9 @@ export function TracePanel({ target, agent: initialAgent, focus, onClose, onSear
     [targetKey],
   );
 
-  useEffect(() => {
+  // A layout effect, so the load is asked for in the commit that shows the page: a passive effect runs a macrotask
+  // later when the page opens outside a click (the palette runs its item in a microtask, a run link on a promise).
+  useLayoutEffect(() => {
     setSelected(null);
     setFailureId(null);
     setContent(null);
