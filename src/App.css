@@ -3333,6 +3333,26 @@ body,
   background: var(--accent-subtle);
 }
 
+/* dcv2-008: the replay bar over the graph (a finished run). No motion of its own. */
+.swarm-replay {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.swarm-replay-speeds {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.swarm-replay-scrub {
+  flex: 1 1 10rem;
+  min-width: 8rem;
+  accent-color: var(--accent);
+}
+
 /* dcv2-013: Pop out / Pop in beside Close. */
 .swarm-header-actions {
   display: flex;

@@ -646,3 +646,84 @@ describe("SwarmPage on a run tab", () => {
     expect(screen.queryByRole("button", { name: "Open in Trace" })).toBeNull();
   });
 });
+
+type ReplayFixture = {
+  startMs: number;
+  activity: string;
+  subagents: (Omit<SubagentInfo, "startedMs" | "finishedMs"> & { startedAt: number; finishedAt: number })[];
+  events: (Omit<HookEvent, "atMs"> & { at: number })[];
+  nodesAt: Record<string, string[]>;
+};
+
+describe("SwarmPage replay (dcv2-008)", () => {
+  let fx: ReplayFixture;
+  const finished = { ...RUN, stage: "done" } as RunView;
+
+  beforeEach(async () => {
+    fx = (await import("../../fixtures/swarm/replay.json")).default as unknown as ReplayFixture;
+    vi.useFakeTimers({ now: fx.startMs + 60_000, toFake: ["Date"] });
+    handlers.clear();
+    const subagents = fx.subagents.map(({ startedAt, finishedAt, ...a }) => ({ ...a, startedMs: fx.startMs + startedAt, finishedMs: fx.startMs + finishedAt }));
+    const observed = seen(subagents);
+    observeTab.mockReset().mockResolvedValue({ ...observed, hook: { ...observed.hook!, activity: fx.activity as "waiting" } });
+    const events = fx.events.map(({ at, ...e }) => ({ ...e, atMs: fx.startMs + at }));
+    swarmTab.mockReset().mockResolvedValue({ events, lastSeq: events.length, gap: false });
+    hubTab.mockReset().mockResolvedValue({ hub: null });
+    readRun.mockReset().mockResolvedValue(finished);
+    flightContent.mockReset().mockResolvedValue({ text: "done", redactions: 0, policy: "full" });
+    flightSession.mockReset().mockResolvedValue(session("full"));
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  const open = async (runDir: string | null = "/runs/r-1") => {
+    render(<SwarmPage tabId="tab-1" label="Run" runDir={runDir} configDir="/u/.claude" onClose={() => {}} />);
+    await flush();
+    await flush();
+  };
+  const nodeNames = () =>
+    within(screen.getByRole("group", { name: "Agent graph" }))
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label")!)
+      .sort();
+
+  it("SwarmPage.replay_rebuilds_graph_at_cursor", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    const slider = screen.getByRole("slider", { name: "Replay position" });
+    for (const [at, names] of Object.entries(fx.nodesAt)) {
+      fireEvent.change(slider, { target: { value: at } });
+      expect(nodeNames(), `event ${at}`).toEqual([...names].sort());
+      const log = screen.getByRole("list", { name: "Event log" });
+      expect(within(log).getAllByRole("listitem")).toHaveLength(Number(at) + 1);
+    }
+  });
+
+  it("SwarmPage.replay_rebuilds_graph_at_cursor: opens at the first event; Step moves on; Back to live restores", async () => {
+    await open();
+    const live = nodeNames();
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    expect(nodeNames()).toEqual(fx.nodesAt["0"]);
+    fireEvent.click(screen.getByRole("button", { name: "Step" }));
+    fireEvent.click(screen.getByRole("button", { name: "Step" }));
+    expect(nodeNames()).toEqual([...fx.nodesAt["2"]!].sort());
+    const log = screen.getByRole("list", { name: "Event log" });
+    expect(within(log).getAllByRole("listitem")[0]!.getAttribute("aria-current")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Back to live" }));
+    expect(screen.queryByRole("slider", { name: "Replay position" })).toBeNull();
+    expect(nodeNames()).toEqual(live);
+  });
+
+  it("a live (unfinished) run offers no replay", async () => {
+    readRun.mockResolvedValue({ ...RUN, stage: "building" } as RunView);
+    await open();
+    expect(screen.queryByRole("button", { name: "Replay" })).toBeNull();
+  });
+
+  it("a plain tab offers no replay", async () => {
+    await open(null);
+    expect(screen.queryByRole("button", { name: "Replay" })).toBeNull();
+  });
+});

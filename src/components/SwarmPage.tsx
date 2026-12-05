@@ -7,6 +7,7 @@ import { readRun, type PrView } from "../run/api";
 import { agentModel, agentPrs } from "../run/eagle";
 import { hubGraph, runGraph, tabGraph } from "../run/graph";
 import { hubTab, type HubView as HubData } from "../run/hub";
+import { replayAt, replayTimeline } from "../run/replay";
 import { costText, observeTab, swarmTab, tokensText, type HookEvent, type Severity, type TabObservation } from "../run/observe";
 import {
   agentRunning,
@@ -20,11 +21,12 @@ import {
   SEVERITY_LABEL,
   swarmKpis,
 } from "../run/swarm";
-import { ESTIMATE_NOTE, notifyKindOn } from "../run/words";
+import { ESTIMATE_NOTE, notifyKindOn, runFinished } from "../run/words";
 import { reportError } from "../uiErrors";
 import { HubView } from "./HubView";
 import { Pill } from "./Pill";
-import { SwarmGraph } from "./SwarmGraph";
+import { ReplayControls } from "./ReplayControls";
+import { SwarmGraph, useReducedMotion } from "./SwarmGraph";
 
 /** Pages of the agent's trace read at most to find its last message (1000 events each). */
 const MAX_PAGES = 5;
@@ -56,11 +58,14 @@ const KEPT_ORCHESTRATION = 500;
 /** The least time between two reads of a run's folder and its orchestration lane. */
 const RUN_READ_MS = 5000;
 
-/** A run tab's work orders and orchestration lane, from the existing readers (`read_run`, the run trace). */
-type RunData = { prs: PrView[]; tree: AgentNode[]; orchestration: FlightEvent[]; policy: CapturePolicy | null };
+/**
+ * A run tab's work orders and orchestration lane, from the existing readers (`read_run`, the run trace). `finished`:
+ * the run is over (done, failed, or a finished eval run), so the page offers its replay (dcv2-008).
+ */
+type RunData = { prs: PrView[]; tree: AgentNode[]; orchestration: FlightEvent[]; policy: CapturePolicy | null; finished: boolean };
 
 /** The run's orchestration lane (newest last) and its agent tree, through the run trace. */
-async function readOrchestration(runDir: string): Promise<Omit<RunData, "prs">> {
+async function readOrchestration(runDir: string): Promise<Omit<RunData, "prs" | "finished">> {
   let cursor: string | undefined;
   let tree: AgentNode[] = [];
   let policy: CapturePolicy | null = null;
@@ -173,7 +178,7 @@ export function SwarmPage({
         runReadAt.current = Date.now();
         Promise.all([readRun(runDir), readOrchestration(runDir)])
           .then(
-            ([view, lane]) => live.current && setRun({ prs: view.prs, ...lane }),
+            ([view, lane]) => live.current && setRun({ prs: view.prs, finished: runFinished(view), ...lane }),
             (err: unknown) => reportError("Swarm run", err, { once: `swarm-run-${runDir}` }),
           )
           .finally(() => {
@@ -198,7 +203,22 @@ export function SwarmPage({
   }, [tabId, runDir]);
   usePushRefresh(TAB_STATE_EVENT, refresh, { fastMs: 3000 });
 
-  const agents = seen?.subagents ?? [];
+  // Replay (dcv2-008): a finished run tab's page at one of its events; null shows the page live. Only from the data
+  // the page already read: the swarm events, the sub-agents and the run's orchestration lane.
+  const [replay, setReplay] = useState<number | null>(null);
+  const reduced = useReducedMotion();
+  const canReplay = Boolean(runDir) && run?.finished === true && events.length > 0;
+  const replaying = canReplay && replay !== null;
+  const timeline = useMemo(() => replayTimeline(events), [events]);
+  const frame = useMemo(
+    () =>
+      replaying
+        ? replayAt(timeline, replay, { subagents: seen?.subagents ?? [], orchestration: run?.orchestration ?? [], activity: seen?.hook?.activity ?? null })
+        : null,
+    [replaying, timeline, replay, seen, run],
+  );
+
+  const agents = frame ? frame.subagents : (seen?.subagents ?? []);
   const agentKey = (a: (typeof agents)[number]) => a.agentId ?? a.toolUseId;
   const chosen = agents.find((a) => agentKey(a) === selected) ?? agents[0] ?? null;
   const sessionId = seen?.hook?.sessionId ?? null;
@@ -248,16 +268,16 @@ export function SwarmPage({
     // `target` is rebuilt each render; its key says when it changed.
   }, [chosenId, targetKey]);
 
-  const activity = seen?.hook?.activity ?? null;
+  const activity = frame ? frame.activity : (seen?.hook?.activity ?? null);
   const prOfAgent = useMemo(() => agentPrs(run?.tree ?? []), [run]);
   const graphInput = useMemo(
     () =>
       hub
         ? hubGraph(hub, agents, label, activity)
         : runDir
-          ? runGraph(label, activity, agents, prOfAgent, run?.orchestration ?? [])
+          ? runGraph(label, activity, agents, prOfAgent, frame ? frame.orchestration : (run?.orchestration ?? []))
           : tabGraph(label, activity, agents),
-    [hub, agents, label, activity, runDir, prOfAgent, run],
+    [hub, agents, label, activity, runDir, prOfAgent, run, frame],
   );
   // A run's order titles are the plan's words: shown only when the capture policy lets text be read.
   const titlesShown = run?.policy != null && lastMessageMode(run.policy) !== "hidden";
@@ -296,15 +316,23 @@ export function SwarmPage({
     }
   };
 
-  const kpis = swarmKpis(seen, events);
-  const now = Date.now();
-  const shown = filter ? events.filter((e) => e.severity === filter) : events;
+  // The log, tiles and clocks at the replay's event; the page as it is when live.
+  const logEvents = frame ? frame.events : events;
+  const kpis = swarmKpis(seen && frame ? { ...seen, subagents: [...frame.subagents] } : seen, logEvents);
+  const now = frame?.atMs ?? Date.now();
+  const shown = filter ? logEvents.filter((e) => e.severity === filter) : logEvents;
+  const markedSeq = frame ? (frame.events[frame.events.length - 1]?.seq ?? null) : focusSeq;
 
   return (
     <section className="page swarm-page" role="region" aria-label="Swarm" tabIndex={-1} ref={pageRef}>
       <header className="page-header">
         <h2>Swarm · {label}</h2>
         <span className="swarm-header-actions">
+          {canReplay && !replaying && (
+            <button type="button" className="secondary-button" onClick={() => setReplay(0)} title="Replay this finished run from its first event">
+              Replay
+            </button>
+          )}
           {onPopOut && (
             <button type="button" className="secondary-button" onClick={onPopOut} title="Open this page in its own window">
               Pop out
@@ -377,7 +405,18 @@ export function SwarmPage({
 
       <div className="swarm-body">
         <div className="swarm-main">
-          <SwarmGraph input={graphInput} events={events} selected={chosen ? agentKey(chosen) : null} onSelect={setSelected} onMore={showList} />
+          {replaying && frame && (
+            <ReplayControls
+              key={tabId}
+              count={timeline.length}
+              cursor={frame.cursor}
+              atMs={frame.atMs}
+              reduced={reduced}
+              onCursor={setReplay}
+              onExit={() => setReplay(null)}
+            />
+          )}
+          <SwarmGraph input={graphInput} events={logEvents} selected={chosen ? agentKey(chosen) : null} onSelect={setSelected} onMore={showList} />
           {runDir && run && (
             <>
               <h3>Work orders</h3>
@@ -457,14 +496,14 @@ export function SwarmPage({
               </button>
             ))}
           </div>
-          {shown.length === 0 && <p className="hint">{events.length === 0 ? "No hook event yet." : "No event of this severity."}</p>}
+          {shown.length === 0 && <p className="hint">{logEvents.length === 0 ? "No hook event yet." : "No event of this severity."}</p>}
           <ol className="swarm-log" aria-label="Event log">
             {[...shown].reverse().map((e) => (
               <li
                 key={e.seq}
                 data-seq={e.seq}
-                className={`swarm-log-row${e.seq === focusSeq ? " swarm-log-row-focus" : ""}`}
-                aria-current={e.seq === focusSeq ? "true" : undefined}
+                className={`swarm-log-row${e.seq === markedSeq ? " swarm-log-row-focus" : ""}`}
+                aria-current={e.seq === markedSeq ? "true" : undefined}
               >
                 <time className="num hint" dateTime={new Date(e.atMs).toISOString()}>
                   {clock(e.atMs)}
