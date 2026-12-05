@@ -457,6 +457,12 @@ pub fn install_macos_menu(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Menu items a focused Swarm window keeps (dcv2-013): Close Window and Close Tab
+/// (Cmd+W) close the Swarm window itself; in its tab's window Close Tab would
+/// close the active terminal tab.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const SWARM_OWN_ITEMS: [&str; 2] = [CLOSE_WINDOW_ITEM, "close-tab"];
+
 /// The window a menu item goes to, for the app (see [`menu_window`]).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn menu_target(app: &AppHandle, item: &str) -> Option<String> {
@@ -469,7 +475,7 @@ fn menu_target(app: &AppHandle, item: &str) -> Option<String> {
 }
 
 /// The window a menu item goes to: the focused one, except that a focused Swarm
-/// window (dcv2-013) passes every item but Close Window to its tab's window.
+/// window (dcv2-013) passes every item but [`SWARM_OWN_ITEMS`] to its tab's window.
 /// None: no window to send to (a window is restored instead).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn menu_window(
@@ -478,7 +484,7 @@ pub(crate) fn menu_window(
     owner_of: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
     let focused = focused?;
-    if item == CLOSE_WINDOW_ITEM || !crate::swarm_window::is_swarm_window(focused) {
+    if SWARM_OWN_ITEMS.contains(&item) || !crate::swarm_window::is_swarm_window(focused) {
         return Some(focused.to_string());
     }
     owner_of(focused)
@@ -1754,7 +1760,6 @@ mod tests {
             "new-tab",
             "new-window",
             SETTINGS_ITEM,
-            "close-tab",
             "reopen-closed:tab_4",
         ] {
             assert_eq!(
@@ -1768,10 +1773,18 @@ mod tests {
                 "{item}"
             );
         }
-        // Close Window closes the Swarm window itself.
+        // Close Window and Close Tab (Cmd+W) close the Swarm window itself, never the
+        // tab's window (where Close Tab would close its active terminal tab).
+        for item in [CLOSE_WINDOW_ITEM, "close-tab"] {
+            assert_eq!(
+                menu_window(item, Some("swarm-tab_1"), owner).as_deref(),
+                Some("swarm-tab_1"),
+                "{item}"
+            );
+        }
         assert_eq!(
-            menu_window(CLOSE_WINDOW_ITEM, Some("swarm-tab_1"), owner).as_deref(),
-            Some("swarm-tab_1")
+            menu_window("close-tab", Some("main"), owner).as_deref(),
+            Some("main")
         );
         // A Swarm window whose tab is gone, or no focused window: none (a window is restored).
         assert_eq!(menu_window("new-tab", Some("swarm-tab_9"), owner), None);

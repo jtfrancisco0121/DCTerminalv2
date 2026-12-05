@@ -181,10 +181,14 @@ describe("SwarmWindow (dcv2-013)", () => {
     expect(screen.queryByRole("region", { name: "Swarm" })).toBeNull();
   });
 
-  it("the menu's Close Tab closes this window", async () => {
+  it("the menu's Close Tab (Cmd+W, kept by a Swarm window: windows.rs SWARM_OWN_ITEMS) closes this window only", async () => {
     render(<SwarmWindow tabId="tab_1" />);
     await screen.findByTestId("props");
-    await act(async () => (windowHandlers.get("menu") as unknown as (e: { payload: string }) => void)({ payload: "close-tab" }));
-    expect(destroy).toHaveBeenCalled();
+    const menu = windowHandlers.get("menu") as unknown as (e: { payload: string }) => void;
+    await act(async () => menu({ payload: "new-tab" }));
+    expect(destroy).not.toHaveBeenCalled();
+    await act(async () => menu({ payload: "close-tab" }));
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(emitTo).not.toHaveBeenCalled();
   });
 });
