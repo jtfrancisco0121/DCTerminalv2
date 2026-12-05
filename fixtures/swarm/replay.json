@@ -1,0 +1,26 @@
+{
+  "about": "dcv2-008: a finished run's swarm events and sub-agents, and the graph node states the replay shows at a cursor (0-based event index). Times are ms after startMs.",
+  "startMs": 1796472000000,
+  "activity": "waiting",
+  "subagents": [
+    { "toolUseId": "t1", "agentId": "a1", "agentType": "dcv2:implementer", "description": "Build PR1", "status": "completed", "background": true, "startedAt": 1000, "finishedAt": 5000, "parent": null, "model": "claude-sonnet-5", "totalTokens": 40000, "costUsd": 0.2 },
+    { "toolUseId": "t2", "agentId": "a2", "agentType": "dcv2:pr-reviewer", "description": "Review PR1", "status": "failed", "background": true, "startedAt": 3000, "finishedAt": 7000, "parent": null, "model": "claude-opus-5-5", "totalTokens": 9000, "costUsd": 0.3 },
+    { "toolUseId": "t3", "agentId": "a3", "agentType": "dcv2:qa", "description": "Check PR1", "status": "killed", "background": true, "startedAt": 6000, "finishedAt": 8000, "parent": null, "model": "claude-sonnet-5", "totalTokens": 2000, "costUsd": 0.01 }
+  ],
+  "events": [
+    { "seq": 1, "at": 0, "event": "UserPromptSubmit", "agentId": null, "agentType": null, "toolName": null, "toolUseId": null, "severity": "info" },
+    { "seq": 2, "at": 1000, "event": "SubagentStart", "agentId": "a1", "agentType": "dcv2:implementer", "toolName": null, "toolUseId": null, "severity": "info" },
+    { "seq": 3, "at": 3000, "event": "SubagentStart", "agentId": "a2", "agentType": "dcv2:pr-reviewer", "toolName": null, "toolUseId": null, "severity": "info" },
+    { "seq": 4, "at": 5000, "event": "SubagentStop", "agentId": "a1", "agentType": "dcv2:implementer", "toolName": null, "toolUseId": null, "severity": "passed" },
+    { "seq": 5, "at": 6000, "event": "SubagentStart", "agentId": "a3", "agentType": "dcv2:qa", "toolName": null, "toolUseId": null, "severity": "info" },
+    { "seq": 6, "at": 7000, "event": "SubagentStop", "agentId": "a2", "agentType": "dcv2:pr-reviewer", "toolName": null, "toolUseId": null, "severity": "critical" },
+    { "seq": 7, "at": 8000, "event": "SubagentStop", "agentId": "a3", "agentType": "dcv2:qa", "toolName": null, "toolUseId": null, "severity": "warning" },
+    { "seq": 8, "at": 9000, "event": "Stop", "agentId": null, "agentType": null, "toolName": null, "toolUseId": null, "severity": "passed" }
+  ],
+  "nodesAt": {
+    "0": ["Main session Run, Working"],
+    "2": ["Main session Run, Working", "Agent Implementer, Working", "Agent PR reviewer, Working"],
+    "4": ["Main session Run, Working", "Agent Implementer, Passed", "Agent PR reviewer, Working", "Agent QA, Working"],
+    "7": ["Main session Run, Waiting", "Agent Implementer, Passed", "Agent PR reviewer, Critical", "Agent QA, Warning"]
+  }
+}

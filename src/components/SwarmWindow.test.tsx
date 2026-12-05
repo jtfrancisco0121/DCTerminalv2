@@ -86,6 +86,7 @@ vi.mock("./SwarmPage", () => ({
   SwarmPage: (props: {
     tabId: string;
     label: string;
+    runDir?: string | null;
     configDir?: string | null;
     focusSeq?: number | null;
     onPopIn?: () => void;
@@ -96,6 +97,7 @@ vi.mock("./SwarmPage", () => ({
       <span data-testid="props">
         {props.tabId}|{props.label}|{props.configDir}|{String(props.focusSeq ?? "none")}|{props.onPopOut ? "out" : "no-out"}
       </span>
+      <span data-testid="run-dir">{props.runDir ?? "none"}</span>
       {props.onPopIn && <button onClick={props.onPopIn}>Pop in</button>}
       <button onClick={props.onClose}>Close</button>
     </section>
@@ -124,6 +126,12 @@ describe("SwarmWindow (dcv2-013)", () => {
     render(<SwarmWindow tabId="tab_1" />);
     expect((await screen.findByTestId("props")).textContent).toBe("tab_1|Claude · app|/h/.claude-work|none|no-out");
     expect(getAppState).toHaveBeenCalledWith("win-2");
+  });
+
+  it("a run tab's folder reaches the page, so a finished run replays in the window too (dcv2-008)", async () => {
+    state = { ...state, tabs: [{ ...tab, runDir: "/runs/r-1" }] };
+    render(<SwarmWindow tabId="tab_1" />);
+    expect((await screen.findByTestId("run-dir")).textContent).toBe("/runs/r-1");
   });
 
   it("swarm_pop_in_returns_to_page: Pop in brings the tab's window to the front, opens the page there, then closes this window", async () => {

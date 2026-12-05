@@ -19,7 +19,7 @@ function reducedMotionNow(): boolean {
 }
 
 /** True while the system asks for reduced motion: no animation class is then set at all. */
-function useReducedMotion(): boolean {
+export function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(reducedMotionNow);
   useEffect(() => {
     let query: MediaQueryList | undefined;
