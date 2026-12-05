@@ -12,6 +12,7 @@ const tab: TabSummary = {
   folderStatus: "ok",
   hasSession: false,
 };
+const order: string[] = [];
 let state: AppStateSnapshot = { windowId: "win-2", activeTabId: tab.id, tabs: [tab], closedTabs: [] };
 const getAppState = vi.fn(async (_windowId: string) => state);
 vi.mock("../bridge", async (original) => ({
@@ -27,11 +28,15 @@ vi.mock("../bridge", async (original) => ({
   })),
   getAppState: (windowId: string) => getAppState(windowId),
   getSettings: vi.fn(async () => ({ notify: { master: true, events: {} } })),
+  // Selects the tab and brings its window to the front (run::focus_tab).
+  focusTab: vi.fn(async (tabId: string) => {
+    order.push(`focusTab ${tabId}`);
+    return null;
+  }),
 }));
 
 // Global events (swarm-focus, tab-state) by name.
 const globalEvents = new Map<string, (event: { payload: unknown }) => void>();
-const order: string[] = [];
 const emitTo = vi.fn(async (target: string, name: string, payload: unknown) => {
   order.push(`emitTo ${target} ${name} ${String(payload)}`);
 });
@@ -121,11 +126,11 @@ describe("SwarmWindow (dcv2-013)", () => {
     expect(getAppState).toHaveBeenCalledWith("win-2");
   });
 
-  it("swarm_pop_in_returns_to_page: Pop in asks the tab's window to open the page, then closes this window", async () => {
+  it("swarm_pop_in_returns_to_page: Pop in brings the tab's window to the front, opens the page there, then closes this window", async () => {
     render(<SwarmWindow tabId="tab_1" />);
     fireEvent.click(await screen.findByRole("button", { name: "Pop in" }));
     await vi.waitFor(() => expect(destroy).toHaveBeenCalled());
-    expect(order).toEqual(["emitTo win-2 swarm-pop-in tab_1", "destroy"]);
+    expect(order).toEqual(["focusTab tab_1", "emitTo win-2 swarm-pop-in tab_1", "destroy"]);
   });
 
   it("Close closes the window only", async () => {

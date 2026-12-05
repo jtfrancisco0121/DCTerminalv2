@@ -1,12 +1,13 @@
 // dcv2-013: a Swarm window, the tab's Swarm page alone (main.tsx mounts it for `?swarm=<tab id>`).
 //
 // It reads as its tab's window (`window_context` answers that window's id and account for a Swarm window) and shows
-// the same SwarmPage, on the same readers. "Pop in" asks the tab's window to open the page and closes this one. Its
+// the same SwarmPage, on the same readers. "Pop in" brings the tab's window to the front, asks it to open the page,
+// and closes this one. Its
 // size and position are kept for the next pop-out. Its tab, or its tab's window, closing closes it (the backend).
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useCallback, useEffect, useState } from "react";
-import { getAppState, getSettings, windowContext, type NotifySettings, type TabSummary, type WindowContext } from "../bridge";
+import { focusTab, getAppState, getSettings, windowContext, type NotifySettings, type TabSummary, type WindowContext } from "../bridge";
 import { TAB_STATE_EVENT, usePushRefresh } from "../run/events";
 import { saveSwarmBounds, SWARM_POP_IN_EVENT } from "../swarmWindow";
 import { reportError } from "../uiErrors";
@@ -124,7 +125,10 @@ export function SwarmWindow({ tabId }: { tabId: string }) {
 
   const popIn = () => {
     if (!ctx) return;
-    emitTo(ctx.id, SWARM_POP_IN_EVENT, tabId).then(closeThisWindow, (err: unknown) => reportError("Pop in", err, { notify: true }));
+    // The tab's window comes to the front with the tab selected, then opens the page.
+    focusTab(tabId)
+      .then(() => emitTo(ctx.id, SWARM_POP_IN_EVENT, tabId))
+      .then(closeThisWindow, (err: unknown) => reportError("Pop in", err, { notify: true }));
   };
 
   return (
