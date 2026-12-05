@@ -280,8 +280,9 @@ export function SwarmPage({
       setLast({ state: "empty" });
       return;
     }
+    // No "reading" here: the card keeps what it shows until this read lands, so replay steps do not flicker (the
+    // agent's own first read already shows "Reading…"; a stale read is dropped by `live`).
     let live = true;
-    setLast({ state: "reading" });
     flightContent(target, found.content.ref).then(
       (out) =>
         live &&

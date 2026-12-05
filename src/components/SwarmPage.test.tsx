@@ -791,6 +791,34 @@ describe("SwarmPage replay (dcv2-008)", () => {
     expect(side()).toContain("second message");
   });
 
+  it("replay_side_card_follows_cursor: between two replay steps the card keeps its message until the new one lands (no Reading… flicker)", async () => {
+    const call = (offset: number, atMs: number) => ({ ...llmCall("a1", offset), at: new Date(fx.startMs + atMs).toISOString() }) as FlightEvent;
+    flightSession.mockReset().mockResolvedValue({ ...session("full"), page: { events: [call(1, 2000), call(2, 4500)], nextCursor: null } });
+    let land: (v: { text: string; redactions: number; policy: string }) => void = () => {};
+    flightContent.mockReset().mockImplementation(async (_t, ref) =>
+      (ref as { offset: number }).offset === 1
+        ? { text: "first message", redactions: 0, policy: "full" }
+        : new Promise((resolve) => (land = resolve)),
+    );
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    const slider = screen.getByRole("slider", { name: "Replay position" });
+    const side = () => screen.getByRole("region", { name: "Selected agent" }).textContent ?? "";
+    fireEvent.change(slider, { target: { value: "2" } });
+    fireEvent.click(within(screen.getByRole("list", { name: "Agents" })).getByRole("button", { name: /^implementer/ }));
+    await flush();
+    await flush();
+    expect(side()).toContain("first message");
+    // The next step's read is still on its way: the card keeps the message it has.
+    fireEvent.change(slider, { target: { value: "3" } });
+    await flush();
+    expect(side()).not.toContain("Reading…");
+    expect(side()).toContain("first message");
+    await act(async () => land({ text: "second message", redactions: 0, policy: "full" }));
+    expect(side()).toContain("second message");
+    expect(side()).not.toContain("Reading…");
+  });
+
   it("replay_side_card_follows_cursor: a hidden capture policy hides the message at every cursor, and reads none", async () => {
     flightSession.mockReset().mockResolvedValue(session("metadata"));
     flightContent.mockReset().mockResolvedValue({ text: "should never show", redactions: 0, policy: "metadata" });
