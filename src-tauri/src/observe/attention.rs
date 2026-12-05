@@ -82,8 +82,13 @@ pub enum Kind {
     /// A run tab made while the app runs whose terminal never started (the subject is the tab id).
     NotStarted,
     /// dcv2-009: a failed agent of a tab (a `StopFailure` in its Swarm ring). Opt-in: off unless the person
-    /// turned it on. The subject is the tab id; the detail is `<seq>:<finding>:<agent label>`.
+    /// turned it on. The subject is the tab id; the detail is `<seq>:<finding>:<agent label>`. dcv2-012 adds the
+    /// agent's 3rd consecutive failed tool (`tool-failures`) and a failed hub gate (`@<run time>:gate-failed:<role
+    /// (folder)>`, no seq: it is not a hook event).
     CriticalFinding,
+    /// dcv2-012: an agent of a tab is waiting on the person's permission (a `PermissionRequest` that starts a wait).
+    /// Opt-in with its own switch. Subject and detail as [`Kind::CriticalFinding`] (`<seq>:agent-waiting:<agent>`).
+    AgentWaiting,
 }
 
 impl Kind {
@@ -92,7 +97,7 @@ impl Kind {
         Kind::ALL.into_iter().find(|kind| kind.key() == key)
     }
 
-    pub const ALL: [Kind; 16] = [
+    pub const ALL: [Kind; 17] = [
         Kind::NeedsYou,
         Kind::ApprovalWait,
         Kind::Stall,
@@ -109,11 +114,17 @@ impl Kind {
         Kind::EvalFinished,
         Kind::NotStarted,
         Kind::CriticalFinding,
+        Kind::AgentWaiting,
     ];
 
     /// Off until the person turns it on (a kind missing from settings is on otherwise).
     pub fn is_opt_in(self) -> bool {
-        matches!(self, Kind::CriticalFinding)
+        matches!(self, Kind::CriticalFinding | Kind::AgentWaiting)
+    }
+
+    /// The kinds whose notification opens the tab's Swarm page (dcv2-009, dcv2-012).
+    pub fn opens_swarm(self) -> bool {
+        matches!(self, Kind::CriticalFinding | Kind::AgentWaiting)
     }
 
     /// Needs-you, approval-wait and not-started ring the dock harder.
@@ -140,6 +151,7 @@ impl Kind {
             Kind::EvalFinished => "eval-finished",
             Kind::NotStarted => "not-started",
             Kind::CriticalFinding => "critical-finding",
+            Kind::AgentWaiting => "agent-waiting",
         }
     }
 }
@@ -198,16 +210,22 @@ impl Event {
                 let (_, finding, agent) = critical_detail(detail);
                 let words = match finding {
                     "agent-failed" => "the agent failed",
+                    "tool-failures" => "its tools keep failing",
+                    "gate-failed" => "the hub gate failed",
                     _ => "critical finding",
                 };
                 format!("dcv2: {agent}: {words}")
             }
+            Kind::AgentWaiting => {
+                let (_, _, agent) = critical_detail(detail);
+                format!("dcv2: {agent} is waiting on you")
+            }
         }
     }
 
-    /// The Swarm event a critical finding is about (its seq in the tab's ring).
+    /// The Swarm event a critical finding or a wait is about (its seq in the tab's ring); None for a failed hub gate.
     pub fn critical_seq(&self) -> Option<u64> {
-        if self.kind != Kind::CriticalFinding {
+        if !self.kind.opens_swarm() {
             return None;
         }
         critical_detail(self.detail.as_deref().unwrap_or("")).0
@@ -245,6 +263,9 @@ pub struct TabFacts {
     pub subagents_running: u32,
     /// dcv2-009: the critical events the tab's Swarm ring keeps, oldest first.
     pub criticals: Vec<super::swarm::CriticalFact>,
+    /// dcv2-012: the failed hub gates of the tab's latest `hub_tab` read (the Swarm page's own poll); None when its
+    /// hub was never read.
+    pub gates: Option<Vec<super::hub::GateFact>>,
 }
 
 /// What the detector sees of one run at one tick.
@@ -314,6 +335,8 @@ pub struct Detector {
     reminded: HashSet<(String, u64)>,
     /// Tab id → the newest critical Swarm event seq already seen (announced or seeded).
     critical_seen: HashMap<String, u64>,
+    /// dcv2-012: tab id → the failed hub gates already seen (announced, or seeded by the tab's first hub read).
+    gate_seen: HashMap<String, HashSet<String>>,
 }
 
 impl Detector {
@@ -419,10 +442,31 @@ impl Detector {
             let seen = self.critical_seen.get(&tab.tab_id).copied().unwrap_or(0);
             for found in tab.criticals.iter().filter(|c| c.seq > seen) {
                 let agent = found.agent_type.as_deref().unwrap_or(&tab.label);
+                let kind = match found.finding {
+                    "agent-waiting" => Kind::AgentWaiting,
+                    _ => Kind::CriticalFinding,
+                };
                 out.push(Event {
                     detail: Some(format!("{}:{}:{agent}", found.seq, found.finding)),
-                    ..event(Kind::CriticalFinding)
+                    ..event(kind)
                 });
+            }
+            // Each failed hub gate once, by its run. The first read of a tab's hub is seeded (this month's earlier
+            // failures are history); no read (the page is closed) changes nothing.
+            if let Some(gates) = &tab.gates {
+                let first = !self.gate_seen.contains_key(&tab.tab_id);
+                let seen = self.gate_seen.entry(tab.tab_id.clone()).or_default();
+                for gate in gates {
+                    if seen.insert(gate.key.clone()) && !first {
+                        let at = gate.key.split(':').next().unwrap_or("");
+                        out.push(Event {
+                            detail: Some(format!("@{at}:gate-failed:{}", gate.label)),
+                            ..event(Kind::CriticalFinding)
+                        });
+                    }
+                }
+                let now: HashSet<&str> = gates.iter().map(|g| g.key.as_str()).collect();
+                seen.retain(|key| now.contains(key.as_str()));
             }
             let newest = tab.criticals.iter().map(|c| c.seq).max().unwrap_or(0);
             self.critical_seen
@@ -435,6 +479,8 @@ impl Detector {
                 .is_some_and(|t| t.waiting_since_ms == Some(*episode))
         });
         self.critical_seen
+            .retain(|tab, _| open.contains_key(tab.as_str()));
+        self.gate_seen
             .retain(|tab, _| open.contains_key(tab.as_str()));
         self.tabs = now
             .tabs
@@ -1010,13 +1056,30 @@ pub fn deliver(events: &[Event], app_active: bool, notifier: &dyn Notifier) -> V
     targets
 }
 
+/// dcv2-012: a PermissionRequest makes the tab need you and starts a wait: when the tab's `needs-you` is in the same
+/// batch and will be shown, its `agent-waiting` is dropped, so one prompt is one notification. A wait needs-you misses
+/// (a second agent's while the tab already needs you, or needs-you switched off) is kept.
+pub fn drop_shadowed_waits(events: Vec<Event>, notifier: &dyn Notifier) -> Vec<Event> {
+    let shadowed: HashSet<String> = events
+        .iter()
+        .filter(|e| e.kind == Kind::NeedsYou && notifier.is_shown(e))
+        .filter_map(|e| e.tab_id.clone())
+        .collect();
+    events
+        .into_iter()
+        .filter(|e| {
+            e.kind != Kind::AgentWaiting || !e.tab_id.as_ref().is_some_and(|t| shadowed.contains(t))
+        })
+        .collect()
+}
+
 /// dcv2-009: the Swarm event to open when the landing goes to its tab: set when the event that leaves the landing
 /// target (the last one shown while the app is not active, as [`deliver`]) is a critical finding.
 pub fn swarm_focus(
     events: &[Event],
     app_active: bool,
     notifier: &dyn Notifier,
-) -> Option<(String, u64)> {
+) -> Option<(String, Option<u64>)> {
     if app_active {
         return None;
     }
@@ -1024,7 +1087,10 @@ pub fn swarm_focus(
         .iter()
         .rev()
         .find(|e| e.tab_id.is_some() && notifier.is_shown(e))?;
-    Some((last.tab_id.clone()?, last.critical_seq()?))
+    // A failed hub gate has no Swarm event: the page opens on the tab, its hub lane showing the run.
+    last.kind
+        .opens_swarm()
+        .then(|| Some((last.tab_id.clone()?, last.critical_seq())))?
 }
 
 /// The detector's shared state, managed by the app.
@@ -1033,7 +1099,7 @@ pub struct AttentionState {
     snapshot: Mutex<Snapshot>,
     landing: Mutex<Landing>,
     /// (tab id, seq): the Swarm event the next landing in that tab opens (dcv2-009).
-    swarm_focus: Mutex<Option<(String, u64)>>,
+    swarm_focus: Mutex<Option<(String, Option<u64>)>>,
 }
 
 impl AttentionState {
@@ -1045,14 +1111,14 @@ impl AttentionState {
         self.landing.lock().is_ok_and(|l| l.app_active())
     }
 
-    fn set_swarm_focus(&self, focus: Option<(String, u64)>) {
+    fn set_swarm_focus(&self, focus: Option<(String, Option<u64>)>) {
         if let Ok(mut current) = self.swarm_focus.lock() {
             *current = focus;
         }
     }
 
-    /// The Swarm event to open on landing in `tab_id`, once.
-    fn take_swarm_focus(&self, tab_id: &str) -> Option<u64> {
+    /// The Swarm page to open on landing in `tab_id` (and its event, when it has one), once.
+    fn take_swarm_focus(&self, tab_id: &str) -> Option<Option<u64>> {
         let mut current = self.swarm_focus.lock().ok()?;
         match current.take() {
             Some((tab, seq)) if tab == tab_id => Some(seq),
@@ -1139,7 +1205,8 @@ fn land(app: &AppHandle, tab_id: &str) {
     if let Err(err) = crate::run::focus_tab(app, tab_id) {
         eprintln!("DCTerminalv2: could not land in the notified tab: {err}");
     }
-    // A critical finding's notification opens the Swarm page on its event (the window holding the tab opens it).
+    // A critical finding's or a wait's notification opens the Swarm page on its event (the window holding the tab
+    // opens it); a failed hub gate's opens the page with no event.
     let seq = app
         .try_state::<AttentionState>()
         .and_then(|state| state.take_swarm_focus(tab_id));
@@ -1209,6 +1276,7 @@ fn tab_facts(
         not_started,
         waiting_since_ms,
         criticals,
+        gates: None,
     }
 }
 
@@ -1247,6 +1315,8 @@ fn collect(
     let server = app.state::<super::ObserveState>().hooks.clone();
     let hooks = server.as_ref().map(|h| h.states()).unwrap_or_default();
     let data = data_dir(app);
+    let hubs = app.try_state::<super::hub::HubState>();
+    let hubs = hubs.as_deref();
 
     let facts: Vec<TabFacts> = tabs
         .iter()
@@ -1265,9 +1335,16 @@ fn collect(
                 .as_ref()
                 .map(|h| h.criticals(&tab.id))
                 .unwrap_or_default();
-            tab_facts(app, tab, minutes, hooks.get(&tab.id), overdue, criticals)
+            let mut facts = tab_facts(app, tab, minutes, hooks.get(&tab.id), overdue, criticals);
+            // dcv2-012: what the Swarm page's own hub read kept (memory only: no hub read here).
+            facts.gates = hubs.and_then(|h| h.gates(&tab.id));
+            facts
         })
         .collect();
+    if let Some(hubs) = hubs {
+        let open: HashSet<&str> = tabs.iter().map(|t| t.id.as_str()).collect();
+        hubs.retain_gates(|tab| open.contains(tab));
+    }
 
     let mut seen_runs: HashSet<String> = HashSet::new();
     let mut runs = Vec::new();
@@ -1351,6 +1428,7 @@ pub fn spawn(app: &AppHandle, notifier: Box<dyn Notifier>) {
                 }
                 let mut events = detector.diff(observed, now_ms());
                 events.extend(crate::run::dispatch::milestone_events(&app));
+                let events = drop_shadowed_waits(events, notifier.as_ref());
                 if let Some(state) = app.try_state::<AttentionState>() {
                     state.set_snapshot(snapshot.clone());
                     // The landing lock is not held while sinks run.
@@ -1392,6 +1470,7 @@ mod tests {
             tool_running: false,
             subagents_running: 0,
             criticals: Vec::new(),
+            gates: None,
         }
     }
 
@@ -1865,11 +1944,18 @@ mod tests {
         t.stalled = true;
         t.not_started = true;
         t.waiting_since_ms = Some(7);
-        t.criticals = vec![crate::observe::swarm::CriticalFact {
-            seq: 1,
-            finding: "agent-failed",
-            agent_type: None,
-        }];
+        t.criticals = vec![
+            crate::observe::swarm::CriticalFact {
+                seq: 1,
+                finding: "agent-failed",
+                agent_type: None,
+            },
+            crate::observe::swarm::CriticalFact {
+                seq: 2,
+                finding: "agent-waiting",
+                agent_type: None,
+            },
+        ];
         let mut r = run("r-1");
         r.waiting_for = Some("plan-approval".into());
         r.stage = Some("done".into());
@@ -1894,6 +1980,7 @@ mod tests {
             Kind::WaitingReminder,
             Kind::MergedCleaned,
             Kind::CriticalFinding,
+            Kind::AgentWaiting,
         ];
         want.sort();
         // Every kind is here but RunFailed (its own transition below) and the four milestone kinds
@@ -2329,7 +2416,7 @@ mod tests {
         assert_eq!(deliver(std::slice::from_ref(&crit), false, &fake), ["t1"]);
         assert_eq!(
             swarm_focus(std::slice::from_ref(&crit), false, &fake),
-            Some(("t1".to_string(), 7))
+            Some(("t1".to_string(), Some(7)))
         );
         // The app was active (the in-app notice has its own button), or the event was not shown: none.
         assert_eq!(swarm_focus(std::slice::from_ref(&crit), true, &fake), None);
@@ -2351,14 +2438,14 @@ mod tests {
         );
         assert_eq!(
             swarm_focus(&[later, crit], false, &fake),
-            Some(("t1".to_string(), 7))
+            Some(("t1".to_string(), Some(7)))
         );
         // The landing hands the focus over once, and only for its own tab.
         let state = AttentionState::default();
-        state.set_swarm_focus(Some(("t1".into(), 7)));
+        state.set_swarm_focus(Some(("t1".into(), Some(7))));
         assert_eq!(state.take_swarm_focus("t2"), None);
-        state.set_swarm_focus(Some(("t1".into(), 7)));
-        assert_eq!(state.take_swarm_focus("t1"), Some(7));
+        state.set_swarm_focus(Some(("t1".into(), Some(7))));
+        assert_eq!(state.take_swarm_focus("t1"), Some(Some(7)));
         assert_eq!(state.take_swarm_focus("t1"), None);
     }
 
@@ -2485,5 +2572,261 @@ mod tests {
             kinds(&d.diff(observed(vec![b], vec![]), T + 2_000)),
             [Kind::CriticalFinding]
         );
+    }
+
+    fn gate(at: i64, label: &str) -> crate::observe::hub::GateFact {
+        crate::observe::hub::GateFact {
+            key: format!("{at}:{label}"),
+            label: label.into(),
+        }
+    }
+
+    /// dcv2-012: a PermissionRequest is its own opt-in kind, once per wait, named by the agent only.
+    #[test]
+    fn waiting_alert_separate_toggle_default_off() {
+        let fixture = |name: &str| -> serde_json::Value {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/fixtures/claude-2.1.287/hooks")
+                .join(name);
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let ask = fixture("PermissionRequest.synthetic.json");
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        let (server, a) = ingest(&[ask.clone(), ask.clone()]);
+        let fired = d.diff(observed(vec![a.clone()], vec![]), T + 2_000);
+        assert_eq!(
+            kinds(&fired),
+            [Kind::AgentWaiting],
+            "two requests, one wait"
+        );
+        assert_eq!(fired[0].text(), "dcv2: Claude · a is waiting on you");
+        assert_eq!(fired[0].critical_seq(), Some(1));
+        let payload =
+            serde_json::to_string(&crate::observe::notify::AttentionPayload::of(&fired[0]))
+                .unwrap();
+        for secret in ["touch one.txt", "Create one.txt", "acceptEdits"] {
+            assert!(
+                !fired[0].text().contains(secret) && !payload.contains(secret),
+                "{secret}"
+            );
+        }
+        // Re-poll: the same wait never fires again.
+        assert!(d
+            .diff(observed(vec![a.clone()], vec![]), T + 600_000)
+            .is_empty());
+        // The tool ran: a new request is a new wait.
+        let token = server.register_tab("a");
+        for payload in [
+            serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"}),
+            ask,
+        ] {
+            let body = crate::observe::forward::reduce(&payload).to_string();
+            assert_eq!(server.accept("a", &token, body.as_bytes()), 204);
+        }
+        let mut a = tab("a");
+        a.criticals = server.criticals("a");
+        assert_eq!(
+            kinds(&d.diff(observed(vec![a], vec![]), T + 602_000)),
+            [Kind::AgentWaiting]
+        );
+        // Its own key and switch, apart from the critical-finding one.
+        assert!(Kind::AgentWaiting.is_opt_in());
+        assert_eq!(Kind::from_key("agent-waiting"), Some(Kind::AgentWaiting));
+        assert_ne!(Kind::AgentWaiting.key(), Kind::CriticalFinding.key());
+    }
+
+    /// dcv2-012: the 3rd consecutive non-interrupted failed tool of one agent alerts once, as a critical finding.
+    #[test]
+    fn repeated_tool_failures_alert() {
+        let fail = serde_json::json!({"session_id": "s", "hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "error": "grep: no match in secret.txt"});
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        let (_server, two) = ingest(&[fail.clone(), fail.clone()]);
+        assert!(d.diff(observed(vec![two], vec![]), T + 2_000).is_empty());
+        let (_server, four) = ingest(&[fail.clone(), fail.clone(), fail.clone(), fail.clone()]);
+        let fired = d.diff(observed(vec![four.clone()], vec![]), T + 4_000);
+        assert_eq!(kinds(&fired), [Kind::CriticalFinding]);
+        assert_eq!(fired[0].critical_seq(), Some(3));
+        assert_eq!(fired[0].text(), "dcv2: Claude · a: its tools keep failing");
+        let payload =
+            serde_json::to_string(&crate::observe::notify::AttentionPayload::of(&fired[0]))
+                .unwrap();
+        assert!(!payload.contains("secret.txt") && !payload.contains("Bash"));
+        assert!(d.diff(observed(vec![four], vec![]), T + 600_000).is_empty());
+        // A success in between resets the count.
+        let ok = serde_json::json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash"});
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        let (_server, reset) = ingest(&[fail.clone(), fail.clone(), ok, fail.clone(), fail]);
+        assert!(d.diff(observed(vec![reset], vec![]), T + 2_000).is_empty());
+    }
+
+    /// dcv2-012: one failed tool (a grep with no match, a red test-first test) never alerts.
+    #[test]
+    fn single_tool_failure_does_not_alert() {
+        let fail = serde_json::json!({"session_id": "s", "hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "is_interrupt": false});
+        let ok = serde_json::json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash"});
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        let (_server, a) = ingest(&[fail.clone(), ok.clone(), fail.clone(), ok, fail]);
+        assert!(a.criticals.is_empty());
+        assert!(d.diff(observed(vec![a], vec![]), T + 2_000).is_empty());
+    }
+
+    /// dcv2-012: a hub role run that exited non-zero raises the critical-finding alert once per run. The gates come
+    /// from the page's own hub reads: a tab whose hub was never read has none, and the first read is seeded.
+    #[test]
+    fn failed_gate_alerts() {
+        let mut d = Detector::default();
+        let mut a = tab("a");
+        d.diff(observed(vec![a.clone()], vec![]), T);
+        // The first read of the hub: failures already in this month's log are history, not news.
+        a.gates = Some(vec![gate(1, "researcher (projects/beta)")]);
+        assert!(d
+            .diff(observed(vec![a.clone()], vec![]), T + 2_000)
+            .is_empty());
+        a.gates = Some(vec![
+            gate(1, "researcher (projects/beta)"),
+            gate(2, "reviewer (projects/app)"),
+        ]);
+        let fired = d.diff(observed(vec![a.clone()], vec![]), T + 4_000);
+        assert_eq!(kinds(&fired), [Kind::CriticalFinding]);
+        assert_eq!(
+            fired[0].text(),
+            "dcv2: reviewer (projects/app): the hub gate failed"
+        );
+        assert_eq!(fired[0].tab_id.as_deref(), Some("a"));
+        // No Swarm seq (it is not a hook event), but the click still opens the Swarm page of the tab.
+        assert_eq!(fired[0].critical_seq(), None);
+        let fake = FakeNotifier::default();
+        assert_eq!(
+            swarm_focus(&fired, false, &fake),
+            Some(("a".to_string(), None))
+        );
+        // Once per run: the page polls again (and again, past the debounce).
+        assert!(d
+            .diff(observed(vec![a.clone()], vec![]), T + 6_000)
+            .is_empty());
+        assert!(d
+            .diff(observed(vec![a.clone()], vec![]), T + 600_000)
+            .is_empty());
+        // The page closed (no read kept): nothing fires, nothing is forgotten wrongly on the next read.
+        let mut closed = a.clone();
+        closed.gates = None;
+        assert!(d
+            .diff(observed(vec![closed], vec![]), T + 602_000)
+            .is_empty());
+        assert!(d
+            .diff(observed(vec![a.clone()], vec![]), T + 604_000)
+            .is_empty());
+        // Same role and folder, a later run: its own alert.
+        a.gates
+            .as_mut()
+            .unwrap()
+            .push(gate(3, "reviewer (projects/app)"));
+        assert_eq!(
+            kinds(&d.diff(observed(vec![a], vec![]), T + 606_000)),
+            [Kind::CriticalFinding]
+        );
+    }
+
+    /// Counts what would reach the person under real switches (the AppNotifier's routing, no app handle).
+    struct SwitchNotifier {
+        settings: crate::store::settings_store::NotifySettings,
+        shown: StdMutex<Vec<Kind>>,
+    }
+
+    impl SwitchNotifier {
+        fn with(on: &[Kind], off: &[Kind]) -> Self {
+            let mut settings = crate::store::settings_store::NotifySettings::default();
+            for kind in on {
+                settings.events.insert(kind.key().into(), true);
+            }
+            for kind in off {
+                settings.events.insert(kind.key().into(), false);
+            }
+            Self {
+                settings,
+                shown: StdMutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Notifier for SwitchNotifier {
+        fn notify(&self, event: &Event, app_active: bool) {
+            if crate::observe::notify::route(event.kind, &self.settings, app_active).system {
+                self.shown.lock().unwrap().push(event.kind);
+            }
+        }
+        fn is_shown(&self, event: &Event) -> bool {
+            let sinks = crate::observe::notify::route(event.kind, &self.settings, false);
+            sinks.in_app || sinks.system
+        }
+    }
+
+    fn wait_fact(seq: u64, agent: Option<&str>) -> crate::observe::swarm::CriticalFact {
+        critical(seq, "agent-waiting", agent)
+    }
+
+    /// dcv2-012 review: one permission prompt is one notification, whichever switches are on.
+    #[test]
+    fn one_prompt_with_both_kinds_on_gives_one_notification() {
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        let mut a = tab("a");
+        a.activity = TabActivity::NeedsYou;
+        a.criticals = vec![wait_fact(1, None)];
+        let fired = d.diff(observed(vec![a], vec![]), T + 2_000);
+        assert_eq!(kinds(&fired), [Kind::NeedsYou, Kind::AgentWaiting]);
+        let both = SwitchNotifier::with(&[Kind::AgentWaiting], &[]);
+        let kept = drop_shadowed_waits(fired.clone(), &both);
+        deliver(&kept, false, &both);
+        assert_eq!(*both.shown.lock().unwrap(), [Kind::NeedsYou]);
+        // With needs-you off, the wait alone fires, and its click opens the Swarm page on the request.
+        let waits_only = SwitchNotifier::with(&[Kind::AgentWaiting], &[Kind::NeedsYou]);
+        let kept = drop_shadowed_waits(fired, &waits_only);
+        assert_eq!(kinds(&kept), [Kind::NeedsYou, Kind::AgentWaiting]);
+        assert_eq!(deliver(&kept, false, &waits_only), ["a"]);
+        assert_eq!(*waits_only.shown.lock().unwrap(), [Kind::AgentWaiting]);
+        assert_eq!(
+            swarm_focus(&kept, false, &waits_only),
+            Some(("a".to_string(), Some(1)))
+        );
+    }
+
+    /// dcv2-012 review: a wait needs-you misses still alerts: a second agent's while the tab already needs you.
+    #[test]
+    fn second_agent_wait_while_needs_you_still_alerts() {
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        let mut a = tab("a");
+        a.activity = TabActivity::NeedsYou;
+        a.criticals = vec![wait_fact(1, None)];
+        let both = SwitchNotifier::with(&[Kind::AgentWaiting], &[]);
+        let first =
+            drop_shadowed_waits(d.diff(observed(vec![a.clone()], vec![]), T + 2_000), &both);
+        assert_eq!(kinds(&first), [Kind::NeedsYou]);
+        // Still needs you (no new edge): the sub-agent's own request is announced, and opens its event.
+        a.criticals.push(wait_fact(4, Some("dcv2:implementer")));
+        let fired = drop_shadowed_waits(d.diff(observed(vec![a], vec![]), T + 4_000), &both);
+        assert_eq!(kinds(&fired), [Kind::AgentWaiting]);
+        assert_eq!(fired[0].text(), "dcv2: dcv2:implementer is waiting on you");
+        deliver(&fired, false, &both);
+        assert_eq!(*both.shown.lock().unwrap(), [Kind::AgentWaiting]);
+        assert_eq!(
+            swarm_focus(&fired, false, &both),
+            Some(("a".to_string(), Some(4)))
+        );
+        // Another tab's needs-you never hides this tab's wait.
+        let other = Event {
+            kind: Kind::NeedsYou,
+            subject: "b".into(),
+            tab_id: Some("b".into()),
+            detail: None,
+            ..fired[0].clone()
+        };
+        let mixed = drop_shadowed_waits(vec![other, fired[0].clone()], &both);
+        assert_eq!(kinds(&mixed), [Kind::NeedsYou, Kind::AgentWaiting]);
     }
 }

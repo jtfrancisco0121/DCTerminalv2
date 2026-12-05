@@ -509,6 +509,29 @@ describe("SwarmPage", () => {
     expect(screen.getByText(/Notifications are off in Settings/)).toBeTruthy();
   });
 
+  it("waiting_alert_separate_toggle_default_off: its own switch, off by default, saved apart from critical findings", async () => {
+    const saved = vi.fn();
+    const notify: NotifySettings = { master: true, events: { "critical-finding": true } };
+    page({ notify, onNotifySaved: saved });
+    await flush();
+    const waiting = screen.getByRole("checkbox", { name: "Alert when an agent is waiting on me" }) as HTMLInputElement;
+    const critical = screen.getByRole("checkbox", { name: "Turn on alerts for critical findings" }) as HTMLInputElement;
+    // An old settings file (no agent-waiting key): off, while critical findings stay on.
+    expect(waiting.checked).toBe(false);
+    expect(critical.checked).toBe(true);
+    await act(async () => {
+      fireEvent.click(waiting);
+    });
+    expect(setNotifySettings).toHaveBeenCalledWith({ master: true, events: { "critical-finding": true, "agent-waiting": true } });
+    expect(saved).toHaveBeenCalledWith({ master: true, events: { "critical-finding": true, "agent-waiting": true } });
+    cleanup();
+    page({ notify: { master: false, events: { "agent-waiting": true } } });
+    await flush();
+    const off = screen.getByRole("checkbox", { name: "Alert when an agent is waiting on me" }) as HTMLInputElement;
+    expect(off.checked).toBe(true);
+    expect(off.disabled).toBe(true);
+  });
+
   it("alert_opens_swarm_on_agent: the alert's event is highlighted and its agent selected", async () => {
     swarmTab.mockResolvedValue({
       events: [...EVENTS, { ...event(5, "critical", "PostToolUseFailure", "a2"), agentType: "dcv2:pr-reviewer" }],

@@ -163,11 +163,12 @@ export const ATTENTION_KINDS: ReadonlyArray<{ key: string; label: string }> = [
   { key: "batch-ready", label: "Every run of a batch is ready to ship" },
   { key: "wave-ready", label: "An epic's next wave is ready to start" },
   { key: "eval-finished", label: "Every run of an eval group has finished" },
-  { key: "critical-finding", label: "An agent failed (critical finding)" },
+  { key: "critical-finding", label: "An agent failed, its tools keep failing, or a hub gate failed (critical finding)" },
+  { key: "agent-waiting", label: "An agent is waiting on you (permission)" },
 ];
 
 /** Kinds that are off until the person turns them on (attention.rs `Kind::is_opt_in`). */
-export const OPT_IN_KINDS: readonly string[] = ["critical-finding"];
+export const OPT_IN_KINDS: readonly string[] = ["critical-finding", "agent-waiting"];
 
 /** Whether a kind's own switch is on: a kind missing from settings is on, an opt-in one off (settings_store.rs). */
 export function notifyKindOn(notify: NotifySettings, key: string): boolean {

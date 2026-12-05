@@ -25,6 +25,7 @@ pub const RUN_STATE_EVENT: &str = "run-state";
 /// A tab's stall flag flipped.
 pub const STALL_EVENT: &str = "stall";
 /// dcv2-009: open the Swarm page of a tab on one of its events (a critical finding's notification was followed).
+/// dcv2-012: also a wait's, and a failed hub gate's (no event).
 pub const SWARM_FOCUS_EVENT: &str = "swarm-focus";
 
 /// What [`SWARM_FOCUS_EVENT`] carries.
@@ -32,7 +33,8 @@ pub const SWARM_FOCUS_EVENT: &str = "swarm-focus";
 #[serde(rename_all = "camelCase")]
 pub struct SwarmFocus {
     pub tab_id: String,
-    pub seq: u64,
+    /// The event to bring into view; None (a failed hub gate, dcv2-012) opens the page only.
+    pub seq: Option<u64>,
 }
 
 /// Which sinks get an event.
@@ -366,5 +368,30 @@ mod tests {
         on.events.insert(Kind::CriticalFinding.key().into(), true);
         on.master = false;
         assert_eq!(route(Kind::CriticalFinding, &on, false), none);
+    }
+
+    /// dcv2-012: the waiting alert has its own switch, off by default (an old settings file has no key for it), and
+    /// turning critical findings on does not turn it on.
+    #[test]
+    fn waiting_alert_separate_toggle_default_off() {
+        let none = Sinks {
+            in_app: false,
+            system: false,
+            bounce: false,
+        };
+        let old: NotifySettings = serde_json::from_str(
+            r#"{"master": true, "events": {"critical-finding": true, "stall": true}}"#,
+        )
+        .unwrap();
+        assert!(!old.enabled(Kind::AgentWaiting.key()));
+        assert_eq!(route(Kind::AgentWaiting, &old, false), none);
+        assert!(route(Kind::CriticalFinding, &old, false).system);
+        let mut on = old.clone();
+        on.events.insert(Kind::AgentWaiting.key().into(), true);
+        on.events.insert(Kind::CriticalFinding.key().into(), false);
+        assert!(route(Kind::AgentWaiting, &on, false).system);
+        assert_eq!(route(Kind::CriticalFinding, &on, false), none);
+        // Not a phone push either.
+        assert!(!crate::observe::push::PUSH_KINDS.contains(&Kind::AgentWaiting.key()));
     }
 }
