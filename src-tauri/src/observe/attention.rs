@@ -1056,6 +1056,23 @@ pub fn deliver(events: &[Event], app_active: bool, notifier: &dyn Notifier) -> V
     targets
 }
 
+/// dcv2-012: a PermissionRequest makes the tab need you and starts a wait: when the tab's `needs-you` is in the same
+/// batch and will be shown, its `agent-waiting` is dropped, so one prompt is one notification. A wait needs-you misses
+/// (a second agent's while the tab already needs you, or needs-you switched off) is kept.
+pub fn drop_shadowed_waits(events: Vec<Event>, notifier: &dyn Notifier) -> Vec<Event> {
+    let shadowed: HashSet<String> = events
+        .iter()
+        .filter(|e| e.kind == Kind::NeedsYou && notifier.is_shown(e))
+        .filter_map(|e| e.tab_id.clone())
+        .collect();
+    events
+        .into_iter()
+        .filter(|e| {
+            e.kind != Kind::AgentWaiting || !e.tab_id.as_ref().is_some_and(|t| shadowed.contains(t))
+        })
+        .collect()
+}
+
 /// dcv2-009: the Swarm event to open when the landing goes to its tab: set when the event that leaves the landing
 /// target (the last one shown while the app is not active, as [`deliver`]) is a critical finding.
 pub fn swarm_focus(
@@ -1411,6 +1428,7 @@ pub fn spawn(app: &AppHandle, notifier: Box<dyn Notifier>) {
                 }
                 let mut events = detector.diff(observed, now_ms());
                 events.extend(crate::run::dispatch::milestone_events(&app));
+                let events = drop_shadowed_waits(events, notifier.as_ref());
                 if let Some(state) = app.try_state::<AttentionState>() {
                     state.set_snapshot(snapshot.clone());
                     // The landing lock is not held while sinks run.
@@ -2711,5 +2729,104 @@ mod tests {
             kinds(&d.diff(observed(vec![a], vec![]), T + 606_000)),
             [Kind::CriticalFinding]
         );
+    }
+
+    /// Counts what would reach the person under real switches (the AppNotifier's routing, no app handle).
+    struct SwitchNotifier {
+        settings: crate::store::settings_store::NotifySettings,
+        shown: StdMutex<Vec<Kind>>,
+    }
+
+    impl SwitchNotifier {
+        fn with(on: &[Kind], off: &[Kind]) -> Self {
+            let mut settings = crate::store::settings_store::NotifySettings::default();
+            for kind in on {
+                settings.events.insert(kind.key().into(), true);
+            }
+            for kind in off {
+                settings.events.insert(kind.key().into(), false);
+            }
+            Self {
+                settings,
+                shown: StdMutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Notifier for SwitchNotifier {
+        fn notify(&self, event: &Event, app_active: bool) {
+            if crate::observe::notify::route(event.kind, &self.settings, app_active).system {
+                self.shown.lock().unwrap().push(event.kind);
+            }
+        }
+        fn is_shown(&self, event: &Event) -> bool {
+            let sinks = crate::observe::notify::route(event.kind, &self.settings, false);
+            sinks.in_app || sinks.system
+        }
+    }
+
+    fn wait_fact(seq: u64, agent: Option<&str>) -> crate::observe::swarm::CriticalFact {
+        critical(seq, "agent-waiting", agent)
+    }
+
+    /// dcv2-012 review: one permission prompt is one notification, whichever switches are on.
+    #[test]
+    fn one_prompt_with_both_kinds_on_gives_one_notification() {
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        let mut a = tab("a");
+        a.activity = TabActivity::NeedsYou;
+        a.criticals = vec![wait_fact(1, None)];
+        let fired = d.diff(observed(vec![a], vec![]), T + 2_000);
+        assert_eq!(kinds(&fired), [Kind::NeedsYou, Kind::AgentWaiting]);
+        let both = SwitchNotifier::with(&[Kind::AgentWaiting], &[]);
+        let kept = drop_shadowed_waits(fired.clone(), &both);
+        deliver(&kept, false, &both);
+        assert_eq!(*both.shown.lock().unwrap(), [Kind::NeedsYou]);
+        // With needs-you off, the wait alone fires, and its click opens the Swarm page on the request.
+        let waits_only = SwitchNotifier::with(&[Kind::AgentWaiting], &[Kind::NeedsYou]);
+        let kept = drop_shadowed_waits(fired, &waits_only);
+        assert_eq!(kinds(&kept), [Kind::NeedsYou, Kind::AgentWaiting]);
+        assert_eq!(deliver(&kept, false, &waits_only), ["a"]);
+        assert_eq!(*waits_only.shown.lock().unwrap(), [Kind::AgentWaiting]);
+        assert_eq!(
+            swarm_focus(&kept, false, &waits_only),
+            Some(("a".to_string(), Some(1)))
+        );
+    }
+
+    /// dcv2-012 review: a wait needs-you misses still alerts: a second agent's while the tab already needs you.
+    #[test]
+    fn second_agent_wait_while_needs_you_still_alerts() {
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        let mut a = tab("a");
+        a.activity = TabActivity::NeedsYou;
+        a.criticals = vec![wait_fact(1, None)];
+        let both = SwitchNotifier::with(&[Kind::AgentWaiting], &[]);
+        let first =
+            drop_shadowed_waits(d.diff(observed(vec![a.clone()], vec![]), T + 2_000), &both);
+        assert_eq!(kinds(&first), [Kind::NeedsYou]);
+        // Still needs you (no new edge): the sub-agent's own request is announced, and opens its event.
+        a.criticals.push(wait_fact(4, Some("dcv2:implementer")));
+        let fired = drop_shadowed_waits(d.diff(observed(vec![a], vec![]), T + 4_000), &both);
+        assert_eq!(kinds(&fired), [Kind::AgentWaiting]);
+        assert_eq!(fired[0].text(), "dcv2: dcv2:implementer is waiting on you");
+        deliver(&fired, false, &both);
+        assert_eq!(*both.shown.lock().unwrap(), [Kind::AgentWaiting]);
+        assert_eq!(
+            swarm_focus(&fired, false, &both),
+            Some(("a".to_string(), Some(4)))
+        );
+        // Another tab's needs-you never hides this tab's wait.
+        let other = Event {
+            kind: Kind::NeedsYou,
+            subject: "b".into(),
+            tab_id: Some("b".into()),
+            detail: None,
+            ..fired[0].clone()
+        };
+        let mixed = drop_shadowed_waits(vec![other, fired[0].clone()], &both);
+        assert_eq!(kinds(&mixed), [Kind::NeedsYou, Kind::AgentWaiting]);
     }
 }
