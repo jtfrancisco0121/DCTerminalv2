@@ -830,6 +830,33 @@ describe("App run pages", () => {
     endState();
   });
 
+  it("App.open_trace_from_palette_is_deterministic: the Trace has asked for its run the moment it appears", async () => {
+    await openApp();
+    await waitFor(() => expect(screen.getByTestId("tab-progress-tab_run")).toBeTruthy());
+    const { flightSession } = await import("./flight/api");
+    vi.mocked(flightSession).mockClear();
+
+    // The observer callback runs as a microtask right after React inserts the region: before the macrotask that
+    // flushes passive effects, which a loaded machine can order after the test's own next step.
+    let callsAtInsert: number | null = null;
+    const observer = new MutationObserver(() => {
+      if (callsAtInsert !== null || !document.querySelector('[aria-label="Trace"]')) return;
+      callsAtInsert = vi.mocked(flightSession).mock.calls.length;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      await paletteOpen(/Open trace/);
+      await screen.findByRole("region", { name: "Trace" });
+    } finally {
+      observer.disconnect();
+    }
+    expect(callsAtInsert).toBe(1);
+    expect(vi.mocked(flightSession)).toHaveBeenCalledWith(expect.objectContaining({ runDir: "/d/runs/r-1" }));
+    vi.mocked(attentionSummary).mockResolvedValue({ needsYou: 0, activeRuns: 0 });
+    cleanup();
+    endState();
+  });
+
   it("opens Search traces from the palette; a result opens the Trace on its first match; Escape returns to the same results", async () => {
     await openApp();
     await waitFor(() => expect(screen.getByTestId("tab-progress-tab_run")).toBeTruthy());
