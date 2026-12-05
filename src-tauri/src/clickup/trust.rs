@@ -524,9 +524,8 @@ pub(crate) mod tests {
         // A second open file (as another process would have) is refused.
         assert_eq!(lock_posts(&data, &run).err().as_deref(), Some(POST_BUSY));
         drop(held);
-        assert!(crate::test_support::eventually(
-            || lock_posts(&data, &run).is_ok()
-        ));
+        // Free at once: the drop unlocks (dcv2-011).
+        assert!(lock_posts(&data, &run).is_ok());
         // Another process saved ticket B; our stale copy saving A keeps B.
         let mut theirs = read_posted(&k, &data, &run).unwrap();
         theirs.drafts.insert("B".into(), Default::default());
@@ -550,6 +549,7 @@ pub(crate) mod tests {
     /// A dropped lock is free at once, even while other threads spawn
     /// processes: a child mid-fork shares our open file (and its `flock`)
     /// until its `exec` closes it, so release must not wait for that close.
+    #[cfg(unix)]
     #[test]
     fn post_lock_released_before_second_apply_under_parallel_spawns() {
         let dir = TempDir::new("trust_lock_spawns");
@@ -558,12 +558,19 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&run).unwrap();
         write_start(&key(), &data, &run, "personal", &snap()).unwrap();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spawned = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let spawners: Vec<_> = (0..4)
             .map(|_| {
                 let stop = stop.clone();
+                let spawned = spawned.clone();
                 std::thread::spawn(move || {
                     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        let _ = std::process::Command::new("/usr/bin/true").status();
+                        if std::process::Command::new("/usr/bin/true")
+                            .status()
+                            .is_ok_and(|s| s.success())
+                        {
+                            spawned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                 })
             })
@@ -589,6 +596,11 @@ pub(crate) mod tests {
         for t in spawners {
             t.join().unwrap();
         }
+        // The test means something only when children were forked meanwhile.
+        assert!(
+            spawned.load(std::sync::atomic::Ordering::Relaxed) > 0,
+            "no spawn ran"
+        );
         assert_eq!(busy, 0, "{busy}/200 second applies saw POST_BUSY");
     }
 
