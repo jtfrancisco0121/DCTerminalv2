@@ -108,11 +108,16 @@ export function lastMessageMode(policy: CapturePolicy | string): LastMessageMode
   return "hidden";
 }
 
-/** The agent's last model message among a page of its flight events (the newest `llm.call`), or null. */
-export function lastMessageEvent(events: readonly FlightEvent[], agentId: string): FlightEvent | null {
+/**
+ * The agent's last model message among a page of its flight events (the newest `llm.call`), or null. With `atMs`
+ * (replay, dcv2-015): the last one made by then.
+ */
+export function lastMessageEvent(events: readonly FlightEvent[], agentId: string, atMs: number | null = null): FlightEvent | null {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]!;
-    if (event.kind === KIND.LLM_CALL && event.agent.id === agentId) return event;
+    if (event.kind !== KIND.LLM_CALL || event.agent.id !== agentId) continue;
+    if (atMs !== null && !(Date.parse(event.at) <= atMs)) continue;
+    return event;
   }
   return null;
 }

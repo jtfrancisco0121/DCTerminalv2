@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { setNotifySettings, type NotifySettings } from "../bridge";
 import { flightContent, flightSession } from "../flight/api";
-import { ORCHESTRATION, type AgentNode, type CapturePolicy, type FlightEvent, type TraceTarget } from "../flight/types";
+import { KIND, ORCHESTRATION, type AgentNode, type CapturePolicy, type FlightEvent, type TraceTarget } from "../flight/types";
 import { TAB_STATE_EVENT, usePushRefresh } from "../run/events";
 import { readRun, type PrView } from "../run/api";
 import { agentModel, agentPrs } from "../run/eagle";
@@ -232,8 +232,12 @@ export function SwarmPage({
   const targetKey = target ? JSON.stringify(target) : "";
   const chosenId = chosen?.agentId ?? null;
 
-  // The side card's last message: read from the agent's trace, only when the capture policy lets it be shown.
+  // The side card's last message: read from the agent's trace, only when the capture policy lets it be shown. The
+  // trace is read once per agent (its model calls kept); the message is the last call at the replay cursor (dcv2-015),
+  // or the last one live.
+  const [calls, setCalls] = useState<FlightEvent[] | null>(null);
   useEffect(() => {
+    setCalls(null);
     if (!chosenId || !target) {
       setLast({ state: "none" });
       setPolicy(null);
@@ -244,24 +248,22 @@ export function SwarmPage({
     setPolicy(null);
     (async () => {
       let cursor: string | undefined;
-      let found: FlightEvent | null = null;
+      const found: FlightEvent[] = [];
       for (let i = 0; i < MAX_PAGES; i++) {
         const view = await flightSession({ ...target, agent: chosenId, pageSize: 1000, ...(cursor ? { cursor } : {}) });
         if (live) setPolicy(view.policy);
-        const mode = lastMessageMode(view.policy);
-        if (mode === "hidden") return { state: "hidden", policy: view.policy } as const;
-        found = lastMessageEvent(view.page.events, chosenId) ?? found;
-        if (!view.page.nextCursor) {
-          if (!found) return { state: "empty" } as const;
-          const out = await flightContent(target, found.content.ref);
-          if (lastMessageMode(out.policy) === "hidden") return { state: "hidden", policy: out.policy } as const;
-          return { state: "shown", text: out.text, redactions: out.redactions, redacted: out.policy !== "full" } as const;
-        }
+        if (lastMessageMode(view.policy) === "hidden") return { state: "hidden", policy: view.policy } as const;
+        found.push(...view.page.events.filter((e) => e.kind === KIND.LLM_CALL && e.agent.id === chosenId));
+        if (!view.page.nextCursor) return { state: "read", calls: found } as const;
         cursor = view.page.nextCursor;
       }
       return { state: "error", message: "The trace is too long to find the last message" } as const;
     })().then(
-      (next) => live && setLast(next),
+      (next) => {
+        if (!live) return;
+        if (next.state === "read") setCalls(next.calls);
+        else setLast(next);
+      },
       (err: unknown) => live && setLast({ state: "error", message: String(err) }),
     );
     return () => {
@@ -269,6 +271,36 @@ export function SwarmPage({
     };
     // `target` is rebuilt each render; its key says when it changed.
   }, [chosenId, targetKey]);
+
+  const cursorAtMs = frame ? frame.atMs : null;
+  useEffect(() => {
+    if (!calls || !chosenId || !target) return;
+    const found = lastMessageEvent(calls, chosenId, cursorAtMs);
+    if (!found) {
+      setLast({ state: "empty" });
+      return;
+    }
+    let live = true;
+    setLast({ state: "reading" });
+    flightContent(target, found.content.ref).then(
+      (out) =>
+        live &&
+        setLast(
+          lastMessageMode(out.policy) === "hidden"
+            ? { state: "hidden", policy: out.policy }
+            : { state: "shown", text: out.text, redactions: out.redactions, redacted: out.policy !== "full" },
+        ),
+      (err: unknown) => live && setLast({ state: "error", message: String(err) }),
+    );
+    return () => {
+      live = false;
+    };
+    // `target` is rebuilt each render; its key says when it changed.
+  }, [calls, chosenId, targetKey, cursorAtMs]);
+
+  // dcv2-015: during replay an agent still running at the cursor shows no tokens or cost (only its final ones are
+  // known); its time already runs to the cursor (`now`).
+  const atCursor = frame !== null && chosen !== null && chosen.finishedMs == null;
 
   const activity = frame ? frame.activity : (seen?.hook?.activity ?? null);
   const prOfAgent = useMemo(() => agentPrs(run?.tree ?? []), [run]);
@@ -543,10 +575,10 @@ export function SwarmPage({
                 <dt>Model</dt>
                 <dd>{chosenModel ? `${chosenModel.model}${chosenModel.source === "role" ? " (role default)" : ""}` : "unknown"}</dd>
                 <dt>Tokens</dt>
-                <dd className="num">{tokensText(chosen.totalTokens ?? 0)}</dd>
+                <dd className="num">{atCursor ? "—" : tokensText(chosen.totalTokens ?? 0)}</dd>
                 <dt>Cost</dt>
-                <dd className="num" title={ESTIMATE_NOTE}>
-                  {costText(chosen.costUsd ?? null)} estimate
+                <dd className="num" title={atCursor ? undefined : ESTIMATE_NOTE}>
+                  {atCursor ? "—" : `${costText(chosen.costUsd ?? null)} estimate`}
                 </dd>
                 <dt>Time</dt>
                 <dd className="num">{elapsedText(chosen, now)}</dd>
