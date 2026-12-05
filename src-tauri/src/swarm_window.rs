@@ -249,13 +249,16 @@ pub(crate) trait SwarmHost {
     fn has_window(&self, label: &str) -> bool;
     /// Unminimize, show and focus the window.
     fn focus(&self, label: &str) -> Result<(), String>;
+    /// Build the window. Some(place): it was built hidden and waits for [`SwarmHost::show_at`].
     fn build(
         &self,
         label: &str,
         tab_id: &str,
         title: &str,
         bounds: Option<Bounds>,
-    ) -> Result<(), String>;
+    ) -> Result<Option<(f64, f64)>, String>;
+    /// Move a window built hidden to `at` (physical px), then show and focus it.
+    fn show_at(&self, label: &str, at: (f64, f64)) -> Result<(), String>;
     fn destroy(&self, label: &str);
     fn window_labels(&self) -> Vec<String>;
 }
@@ -314,10 +317,17 @@ pub(crate) fn open_with<H: SwarmHost + ?Sized>(
         host.focus(&label)?;
         return Ok(label);
     }
-    host.build(&label, tab_id, &swarm_window_title(&tab_label), bounds)?;
+    let hidden_at = host.build(&label, tab_id, &swarm_window_title(&tab_label), bounds)?;
     if host.tab_label(tab_id).is_none() {
         host.destroy(&label);
         return Err("That tab is closed.".to_string());
+    }
+    // A window built hidden that cannot be shown goes: else the next open would focus a window nobody sees.
+    if let Some(at) = hidden_at {
+        if let Err(err) = host.show_at(&label, at) {
+            host.destroy(&label);
+            return Err(err);
+        }
     }
     Ok(label)
 }
@@ -367,7 +377,7 @@ impl SwarmHost for AppHandle {
         tab_id: &str,
         title: &str,
         bounds: Option<Bounds>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<(f64, f64)>, String> {
         let desktop = Desktop::HOST;
         let geometry = swarm_geometry(bounds, &monitors(self), desktop);
         let url = format!("index.html?swarm={tab_id}");
@@ -387,25 +397,35 @@ impl SwarmHost for AppHandle {
                     .position(x, y)
                     .build()
                     .map_err(|err| err.to_string())?;
+                Ok(None)
             }
             // Elsewhere a logical position is turned to physical px by the first monitor whose own scale puts it
-            // inside, which can be the wrong one: the window is built hidden, moved in physical px, then shown.
-            (Some((x, y)), Desktop::Physical) => {
-                let window = builder
+            // inside, which can be the wrong one: the window is built hidden, then `show_at` moves it in physical
+            // px and shows it.
+            (Some(at), Desktop::Physical) => {
+                builder
                     .visible(false)
                     .build()
                     .map_err(|err| err.to_string())?;
-                let _ = window.set_position(tauri::PhysicalPosition::new(
-                    x.round() as i32,
-                    y.round() as i32,
-                ));
-                window.show().map_err(|err| err.to_string())?;
-                let _ = window.set_focus();
+                Ok(Some(at))
             }
             (None, _) => {
                 builder.build().map_err(|err| err.to_string())?;
+                Ok(None)
             }
         }
+    }
+
+    fn show_at(&self, label: &str, (x, y): (f64, f64)) -> Result<(), String> {
+        let window = self
+            .get_webview_window(label)
+            .ok_or_else(|| "That window is closed.".to_string())?;
+        let _ = window.set_position(tauri::PhysicalPosition::new(
+            x.round() as i32,
+            y.round() as i32,
+        ));
+        window.show().map_err(|err| err.to_string())?;
+        let _ = window.set_focus();
         Ok(())
     }
 
@@ -714,6 +734,10 @@ mod tests {
         build_ms: u64,
         fail_build: Mutex<bool>,
         close_tab_while_building: bool,
+        /// Build hidden, to be shown at this place (Windows and Linux with a kept place).
+        hidden_at: Option<(f64, f64)>,
+        fail_show: Mutex<bool>,
+        shown: Mutex<Vec<(String, (f64, f64))>>,
     }
 
     impl FakeHost {
@@ -747,7 +771,7 @@ mod tests {
             tab_id: &str,
             _title: &str,
             _bounds: Option<Bounds>,
-        ) -> Result<(), String> {
+        ) -> Result<Option<(f64, f64)>, String> {
             std::thread::sleep(std::time::Duration::from_millis(self.build_ms));
             if *self.fail_build.lock().unwrap() {
                 return Err("no window".into());
@@ -757,6 +781,13 @@ mod tests {
             }
             *self.builds.lock().unwrap() += 1;
             self.windows.lock().unwrap().push(label.into());
+            Ok(self.hidden_at)
+        }
+        fn show_at(&self, label: &str, at: (f64, f64)) -> Result<(), String> {
+            if *self.fail_show.lock().unwrap() {
+                return Err("show failed".into());
+            }
+            self.shown.lock().unwrap().push((label.into(), at));
             Ok(())
         }
         fn destroy(&self, label: &str) {
@@ -766,6 +797,45 @@ mod tests {
         fn window_labels(&self) -> Vec<String> {
             self.windows.lock().unwrap().clone()
         }
+    }
+
+    /// dcv2-015 review: a window built hidden whose show fails is destroyed, so the next open builds a new one
+    /// instead of focusing a window nobody can see.
+    #[test]
+    fn a_failed_show_leaves_no_hidden_window() {
+        let host = FakeHost {
+            hidden_at: Some((2000.0, 100.0)),
+            ..FakeHost::with_tab("tab_hidden")
+        };
+        *host.fail_show.lock().unwrap() = true;
+        assert_eq!(
+            open_with(&host, "tab_hidden", None).unwrap_err(),
+            "show failed"
+        );
+        assert!(host.window_labels().is_empty());
+        assert_eq!(*host.destroyed.lock().unwrap(), ["swarm-tab_hidden"]);
+        assert!(!opening_now("swarm-tab_hidden"));
+        // The next open builds again and shows it at its place.
+        *host.fail_show.lock().unwrap() = false;
+        assert_eq!(
+            open_with(&host, "tab_hidden", None).unwrap(),
+            "swarm-tab_hidden"
+        );
+        assert_eq!(*host.builds.lock().unwrap(), 2);
+        assert!(host.focused.lock().unwrap().is_empty());
+        assert_eq!(
+            *host.shown.lock().unwrap(),
+            [("swarm-tab_hidden".to_string(), (2000.0, 100.0))]
+        );
+        // A tab closed while its hidden window was built: destroyed, never shown.
+        let host = FakeHost {
+            hidden_at: Some((2000.0, 100.0)),
+            close_tab_while_building: true,
+            ..FakeHost::with_tab("tab_gone_hidden")
+        };
+        assert!(open_with(&host, "tab_gone_hidden", None).is_err());
+        assert!(host.window_labels().is_empty());
+        assert!(host.shown.lock().unwrap().is_empty());
     }
 
     #[test]
