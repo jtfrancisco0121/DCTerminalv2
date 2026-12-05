@@ -5,6 +5,8 @@ import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
 import App from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { SwarmWindow } from "./components/SwarmWindow";
+import { swarmTabFromSearch } from "./swarmWindow";
 import { applyTheme, cachedTheme, cachedThemePair } from "./theme";
 import { applyUiScale, cachedUiScale } from "./uiScale";
 
@@ -14,10 +16,12 @@ applyTheme(cachedTheme(), cachedThemePair());
 applyUiScale(cachedUiScale());
 
 function mount() {
+  // dcv2-013: a Swarm window (`?swarm=<tab id>`) is that tab's Swarm page alone.
+  const swarmTab = swarmTabFromSearch(window.location.search);
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
       <ErrorBoundary kind="window">
-        <App />
+        {swarmTab ? <SwarmWindow tabId={swarmTab} /> : <App />}
       </ErrorBoundary>
     </React.StrictMode>,
   );

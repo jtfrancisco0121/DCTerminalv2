@@ -3333,6 +3333,20 @@ body,
   background: var(--accent-subtle);
 }
 
+/* dcv2-013: Pop out / Pop in beside Close. */
+.swarm-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* dcv2-013: a Swarm window is the page alone, filling the window. */
+.swarm-window {
+  position: relative;
+  height: 100vh;
+  background: var(--bg);
+}
+
 .swarm-alerts {
   display: flex;
   flex-wrap: wrap;

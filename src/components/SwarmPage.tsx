@@ -43,6 +43,10 @@ type Props = {
   focusSeq?: number | null;
   /** A run tab: open the Session Inspector (Trace) on this agent id. */
   onOpenTrace?: (agentId: string) => void;
+  /** dcv2-013: open this page in a window of its own (shown in the main window). */
+  onPopOut?: () => void;
+  /** dcv2-013: close this Swarm window and open the page in the tab's window (shown in a Swarm window). */
+  onPopIn?: () => void;
   onClose: () => void;
 };
 
@@ -93,7 +97,19 @@ const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-dig
  * graph puts its folder agents, role runs and trail round the main session), the agent cards as the list view, the
  * event log with severity filters, and a side card for the selected agent whose last message follows the capture policy.
  */
-export function SwarmPage({ tabId, label, runDir, configDir, notify = null, onNotifySaved, focusSeq = null, onOpenTrace, onClose }: Props) {
+export function SwarmPage({
+  tabId,
+  label,
+  runDir,
+  configDir,
+  notify = null,
+  onNotifySaved,
+  focusSeq = null,
+  onOpenTrace,
+  onPopOut,
+  onPopIn,
+  onClose,
+}: Props) {
   const [seen, setSeen] = useState<TabObservation | null>(null);
   const [events, setEvents] = useState<HookEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -288,9 +304,21 @@ export function SwarmPage({ tabId, label, runDir, configDir, notify = null, onNo
     <section className="page swarm-page" role="region" aria-label="Swarm" tabIndex={-1} ref={pageRef}>
       <header className="page-header">
         <h2>Swarm · {label}</h2>
-        <button type="button" className="secondary-button" onClick={onClose}>
-          Close
-        </button>
+        <span className="swarm-header-actions">
+          {onPopOut && (
+            <button type="button" className="secondary-button" onClick={onPopOut} title="Open this page in its own window">
+              Pop out
+            </button>
+          )}
+          {onPopIn && (
+            <button type="button" className="secondary-button" onClick={onPopIn} title="Close this window and show the page in the tab's window">
+              Pop in
+            </button>
+          )}
+          <button type="button" className="secondary-button" onClick={onClose}>
+            Close
+          </button>
+        </span>
       </header>
       {error && (
         <p className="error" role="alert">

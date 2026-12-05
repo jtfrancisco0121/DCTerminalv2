@@ -152,6 +152,8 @@ function page(
     onNotifySaved?: (notify: NotifySettings) => void;
     focusSeq?: number | null;
     onOpenTrace?: (agentId: string) => void;
+    onPopOut?: () => void;
+    onPopIn?: () => void;
   } = {},
 ) {
   return render(<SwarmPage tabId="tab-1" label="Claude · hub" configDir="/u/.claude" {...props} onClose={() => {}} />);
@@ -186,6 +188,22 @@ describe("SwarmPage", () => {
     expect(tile("Events")).toContain("4");
     expect(tile("Warnings + critical")).toContain("2");
     expect(tile("Memory updates")).toContain("1");
+  });
+
+  it("pop out and pop in show only where the page can do them (dcv2-013)", async () => {
+    const onPopOut = vi.fn();
+    const first = page({ onPopOut });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Pop out" }));
+    expect(onPopOut).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Pop in" })).toBeNull();
+    first.unmount();
+    const onPopIn = vi.fn();
+    page({ onPopIn });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Pop in" }));
+    expect(onPopIn).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Pop out" })).toBeNull();
   });
 
   it("agent_cards_show_role_model_tokens_time", async () => {

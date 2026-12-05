@@ -418,6 +418,10 @@ pub fn close_tab(
         usage.forget_tab(&tab_id);
     }
     crate::observe::forget_tab(&app, &tab_id);
+    // dcv2-013: its Swarm window goes with it.
+    if closed.is_ok() {
+        crate::swarm_window::after_tab_closed(&app, &tab_id);
+    }
     crate::windows::refresh_recently_closed(&app, window_id.as_deref().unwrap_or("main"));
     // The close may push the oldest closed tab off the list for good.
     crate::usage::remove_gone_status_lines(&app);

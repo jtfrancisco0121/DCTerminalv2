@@ -42,6 +42,7 @@
   "nudge_tab": "Needs a live Claude session or its hook state",
   "open_account_window": "Changes the real window and tab state",
   "open_file_link": "Touches the real file system or the dev app data",
+  "open_swarm_window": "Opens a real window; the faked backend runs in one browser page",
   "pr_worktree_action": "Runs git or the check command in a real worktree",
   "push_send_test": "Writes real settings, secrets or notifications",
   "push_set_secret": "Writes real settings, secrets or notifications",

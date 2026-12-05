@@ -268,6 +268,14 @@ vi.mock("./components/RunAnalytics", async (original) => {
   };
 });
 
+// dcv2-013: the Swarm window's backend calls.
+const swarmWin = vi.hoisted(() => ({ open: false }));
+const openSwarmWindow = vi.hoisted(() => vi.fn(async (tabId: string) => `swarm-${tabId}`));
+vi.mock("./swarmWindow", async (original) => ({
+  ...(await original<typeof import("./swarmWindow")>()),
+  openSwarmWindow: (tabId: string) => openSwarmWindow(tabId),
+  swarmWindowOpen: vi.fn(async () => swarmWin.open),
+}));
 const { default: App } = await import("./App");
 
 describe("App", () => {
@@ -396,6 +404,58 @@ describe("App swarm focus (dcv2-009)", () => {
     await fire({ tabId: tab.id, seq: 3 });
     expect(await screen.findByRole("region", { name: "Swarm" })).toBeTruthy();
     expect(screen.getByRole("checkbox", { name: "Turn on alerts for critical findings" })).toBeTruthy();
+    state = { ...state, activeTabId: null, tabs: [] };
+  });
+});
+
+describe("App Swarm pop-out (dcv2-013)", () => {
+  const fireFocus = async (payload: unknown) => {
+    const events = await import("@tauri-apps/api/event");
+    const listen = events.listen as unknown as ReturnType<typeof vi.fn>;
+    const handlers = listen.mock.calls.filter(([name]) => name === "swarm-focus").map(([, fn]) => fn as (e: unknown) => void);
+    expect(handlers.length).toBeGreaterThan(0);
+    await act(async () => handlers.forEach((fn) => fn({ payload })));
+  };
+
+  it("swarm_pop_out_opens_window_for_tab: Pop out opens the tab's Swarm window and the window goes back to the terminal", async () => {
+    openSwarmWindow.mockClear();
+    state = { ...state, activeTabId: tab.id, tabs: [tab] };
+    render(<App />);
+    expect(await screen.findByTestId("status-account")).toBeTruthy();
+    await fireFocus({ tabId: tab.id, seq: 1 });
+    const page = await screen.findByRole("region", { name: "Swarm" });
+    await act(async () => {
+      fireEvent.click(within(page).getByRole("button", { name: "Pop out" }));
+    });
+    expect(openSwarmWindow).toHaveBeenCalledWith(tab.id);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Swarm" })).toBeNull());
+    expect(screen.getByTestId("terminal")).toBeTruthy();
+    state = { ...state, activeTabId: null, tabs: [] };
+  });
+
+  it("swarm_pop_out_alert_focuses_window: an alert for a popped-out tab focuses its Swarm window, not the page", async () => {
+    openSwarmWindow.mockClear();
+    swarmWin.open = true;
+    state = { ...state, activeTabId: tab.id, tabs: [tab] };
+    render(<App />);
+    expect(await screen.findByTestId("status-account")).toBeTruthy();
+    await fireFocus({ tabId: tab.id, seq: 4 });
+    await waitFor(() => expect(openSwarmWindow).toHaveBeenCalledWith(tab.id));
+    expect(screen.queryByRole("region", { name: "Swarm" })).toBeNull();
+    swarmWin.open = false;
+    state = { ...state, activeTabId: null, tabs: [] };
+  });
+
+  it("swarm_pop_in_returns_to_page: Pop in from the Swarm window opens the page in the tab's window", async () => {
+    state = { ...state, activeTabId: tab.id, tabs: [tab] };
+    render(<App />);
+    expect(await screen.findByTestId("status-account")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Swarm" })).toBeNull();
+    // Another window's tab is not opened here.
+    await act(async () => windowEvents.get("swarm-pop-in")?.({ payload: "tab_elsewhere" }));
+    expect(screen.queryByRole("region", { name: "Swarm" })).toBeNull();
+    await act(async () => windowEvents.get("swarm-pop-in")?.({ payload: tab.id }));
+    expect(await screen.findByRole("region", { name: "Swarm" })).toBeTruthy();
     state = { ...state, activeTabId: null, tabs: [] };
   });
 });
