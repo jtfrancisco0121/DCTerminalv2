@@ -352,6 +352,32 @@ pub fn parse_role_run(line: &str) -> Option<RoleRun> {
     })
 }
 
+/// dcv2-012: one failed hub gate (a role run that exited non-zero), as the attention detector sees it. `key` names
+/// the run (its time, role and folder), so it alerts once; `label` is the role and folder only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateFact {
+    pub key: String,
+    pub label: String,
+}
+
+/// The failed runs among `runs`: any non-zero exit, a signal included. The delegations line has no verdict of its
+/// own, so a FAIL verdict and a crash read the same.
+pub fn gate_failures(runs: &[RoleRun]) -> Vec<GateFact> {
+    runs.iter()
+        .filter(|r| r.exit != 0)
+        .map(|r| {
+            let folder = r.folder.as_deref().unwrap_or("");
+            GateFact {
+                key: format!("{}:{}:{folder}", r.at_ms.unwrap_or(0), r.role),
+                label: match &r.folder {
+                    Some(folder) => format!("{} ({folder})", r.role),
+                    None => r.role.clone(),
+                },
+            }
+        })
+        .collect()
+}
+
 /// This month's role runs (UTC), the newest [`ROLE_RUNS`], oldest first.
 pub fn role_runs(root: &Path, now: DateTime<Utc>) -> Vec<RoleRun> {
     let file = root.join("journal").join(format!(
@@ -771,6 +797,8 @@ pub fn read_hub(
 #[derive(Default)]
 pub struct HubState {
     tails: Mutex<HashMap<PathBuf, (EventTail, Instant)>>,
+    /// dcv2-012: tab id → the failed gates its last `hub_tab` read saw (memory only; the detector reads it).
+    gates: Mutex<HashMap<String, Vec<GateFact>>>,
 }
 
 impl HubState {
@@ -811,6 +839,25 @@ impl HubState {
         Ok(view)
     }
 
+    /// Keeps the failed gates of the tab's latest hub read, for the attention detector (dcv2-012).
+    pub fn note_gates(&self, tab_id: &str, runs: &[RoleRun]) {
+        if let Ok(mut gates) = self.gates.lock() {
+            gates.insert(tab_id.to_string(), gate_failures(runs));
+        }
+    }
+
+    /// The failed gates of the tab's latest hub read; None when its hub was never read (no Swarm page polls it).
+    pub fn gates(&self, tab_id: &str) -> Option<Vec<GateFact>> {
+        self.gates.lock().ok()?.get(tab_id).cloned()
+    }
+
+    /// Forgets the tabs `keep` says no to (closed tabs).
+    pub fn retain_gates(&self, keep: impl Fn(&str) -> bool) {
+        if let Ok(mut gates) = self.gates.lock() {
+            gates.retain(|tab, _| keep(tab));
+        }
+    }
+
     /// How many hubs have a reader.
     #[cfg(test)]
     pub fn len(&self) -> usize {
@@ -846,13 +893,10 @@ pub async fn hub_tab(app: tauri::AppHandle, tab_id: String) -> Result<HubTab, St
         let agent_state = std::env::var("AGENT_STATE").ok();
         let home = crate::provider::claude_config::home_dir();
         let state = state_dir(&root, agent_state.as_deref(), home.as_deref());
-        let view = app.state::<HubState>().read(
-            &root,
-            state.as_deref(),
-            policy,
-            Utc::now(),
-            Instant::now(),
-        )?;
+        let hubs = app.state::<HubState>();
+        let view = hubs.read(&root, state.as_deref(), policy, Utc::now(), Instant::now())?;
+        // dcv2-012: the attention detector reads the failed gates from here, never the hub itself.
+        hubs.note_gates(&tab_id, &view.role_runs);
         Ok(HubTab { hub: Some(view) })
     })
     .await
@@ -1920,5 +1964,47 @@ mod tests {
         });
         assert!(view.trail.is_empty() && view.role_runs.is_empty() && view.events.is_empty());
         assert_eq!(view.name, "hub");
+    }
+
+    /// dcv2-012: a role run that exited non-zero is a failed gate the attention detector reads from what the page's
+    /// own `hub_tab` poll kept: no hub read of its own.
+    #[test]
+    fn failed_gate_alerts() {
+        let tmp = TempDir::new("hub_gates");
+        let root = copy_fixture(&tmp, "hub");
+        let hubs = HubState::default();
+        assert_eq!(hubs.gates("t1"), None, "not read yet: nothing to seed from");
+        let view = hubs
+            .read(
+                &root,
+                Some(&root.join("state")),
+                CapturePolicy::Full,
+                day(),
+                Instant::now(),
+            )
+            .unwrap();
+        hubs.note_gates("t1", &view.role_runs);
+        let gates = hubs.gates("t1").unwrap();
+        // Only the researcher's exit=1; the passed runs are not gates that failed.
+        assert_eq!(gates.len(), 1);
+        assert_eq!(gates[0].label, "researcher (projects/beta)");
+        let at = Utc
+            .with_ymd_and_hms(2026, 1, 15, 8, 30, 0)
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(gates[0].key, format!("{at}:researcher:projects/beta"));
+        // The same run read again is the same key (one alert per run).
+        hubs.note_gates("t1", &view.role_runs);
+        assert_eq!(hubs.gates("t1").unwrap(), gates);
+        // A killed run (negative exit) is a failure too; the label never carries the provider or model.
+        let killed = parse_role_run(
+            "- 2026-01-15T10:00:00Z role=tester folder=ops/gamma provider=p model=m exit=-9",
+        )
+        .unwrap();
+        let label = &gate_failures(&[killed])[0].label;
+        assert_eq!(label, "tester (ops/gamma)");
+        // A closed tab's gates are forgotten.
+        hubs.retain_gates(|tab| tab != "t1");
+        assert_eq!(hubs.gates("t1"), None);
     }
 }

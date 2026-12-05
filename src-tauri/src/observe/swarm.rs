@@ -9,12 +9,16 @@
 use super::transcript::SubagentInfo;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Events kept per tab; older ones are dropped.
 pub const RING_CAP: usize = 200;
 /// A kept string field is cut to this many characters.
 const MAX_FIELD: usize = 200;
+/// dcv2-012: the consecutive failed tools of one agent that alert (the owner: a single failed tool never does).
+pub const TOOL_FAILURE_STREAK: u32 = 3;
+/// Agents whose streak or wait the ring follows; past it, the oldest is let go (a tab rarely has this many).
+const MAX_TRACKED_AGENTS: usize = 256;
 
 /// How an event or a status reads on the Swarm page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -96,7 +100,9 @@ pub fn critical_finding(event: &HookEvent) -> Option<&'static str> {
     (event.event == "StopFailure").then_some("agent-failed")
 }
 
-/// One critical event of a tab, as the attention detector sees it: no tool input, prompt or message.
+/// One event of a tab that may alert, as the attention detector sees it: no tool input, prompt or message.
+/// `finding` is `agent-failed` (a `StopFailure`), `tool-failures` (the agent's [`TOOL_FAILURE_STREAK`]th
+/// consecutive failed tool, dcv2-012) or `agent-waiting` (a `PermissionRequest` that starts a wait, dcv2-012).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CriticalFact {
     pub seq: u64,
@@ -137,6 +143,13 @@ pub struct HookRing {
     next_seq: u64,
     /// The highest seq dropped so far (0: none).
     dropped_through: u64,
+    /// dcv2-012, decided when the event is kept (so a finding never moves as old events leave the ring): seq →
+    /// `tool-failures` or `agent-waiting`.
+    marked: BTreeMap<u64, &'static str>,
+    /// Agent (its id; "" for the tab's main agent) → its consecutive failed tools.
+    streaks: HashMap<String, u32>,
+    /// Agents waiting on a permission the person has not answered yet.
+    waiting: HashSet<String>,
 }
 
 impl HookRing {
@@ -150,7 +163,11 @@ impl HookRing {
         if self.events.len() >= RING_CAP {
             if let Some(old) = self.events.pop_front() {
                 self.dropped_through = old.seq;
+                self.marked.remove(&old.seq);
             }
+        }
+        if let Some(finding) = self.follow(event) {
+            self.marked.insert(self.next_seq, finding);
         }
         self.events.push_back(HookEvent {
             seq: self.next_seq,
@@ -163,6 +180,50 @@ impl HookRing {
             severity: severity(status),
         });
         true
+    }
+
+    /// dcv2-012: follows the agent's failed-tool streak and its permission wait; the finding this event starts.
+    fn follow(&mut self, event: &Value) -> Option<&'static str> {
+        let name = event.get("hook_event_name").and_then(Value::as_str)?;
+        let agent = event
+            .get("agent_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .chars()
+            .take(MAX_FIELD)
+            .collect::<String>();
+        let interrupted = event.get("is_interrupt").and_then(Value::as_bool) == Some(true);
+        if self.streaks.len() >= MAX_TRACKED_AGENTS && !self.streaks.contains_key(&agent) {
+            self.streaks.clear();
+        }
+        if self.waiting.len() >= MAX_TRACKED_AGENTS && !self.waiting.contains(&agent) {
+            self.waiting.clear();
+        }
+        match name {
+            "PermissionRequest" => self.waiting.insert(agent).then_some("agent-waiting"),
+            // An Esc-interrupted tool is the person's doing: it neither counts nor breaks a streak.
+            "PostToolUseFailure" if interrupted => {
+                self.waiting.remove(&agent);
+                None
+            }
+            "PostToolUseFailure" => {
+                self.waiting.remove(&agent);
+                let count = self.streaks.entry(agent).or_insert(0);
+                *count += 1;
+                (*count == TOOL_FAILURE_STREAK).then_some("tool-failures")
+            }
+            "PostToolUse" => {
+                self.waiting.remove(&agent);
+                self.streaks.remove(&agent);
+                None
+            }
+            // The agent ended, or the person answered with a new prompt: its wait is over.
+            "Stop" | "StopFailure" | "SubagentStop" | "UserPromptSubmit" | "SessionEnd" => {
+                self.waiting.remove(&agent);
+                None
+            }
+            _ => None,
+        }
     }
 
     /// The kept events newer than `since` (all of them for None).
@@ -182,12 +243,13 @@ impl HookRing {
         }
     }
 
-    /// The kept critical events, oldest first (dcv2-009).
+    /// The kept events that may alert, oldest first (dcv2-009, dcv2-012).
     pub fn criticals(&self) -> Vec<CriticalFact> {
         self.events
             .iter()
             .filter_map(|e| {
-                critical_finding(e).map(|finding| CriticalFact {
+                let marked = self.marked.get(&e.seq).copied();
+                critical_finding(e).or(marked).map(|finding| CriticalFact {
                     seq: e.seq,
                     finding,
                     agent_type: e.agent_type.clone(),
@@ -497,13 +559,190 @@ mod tests {
             };
             assert_eq!(critical_finding(&e), None, "{severity:?}");
         }
+        // dcv2-012: the blocked tool is a wait (its own opt-in kind), not a critical finding.
         assert_eq!(
             ring.criticals(),
-            vec![CriticalFact {
-                seq: 7,
-                finding: "agent-failed",
-                agent_type: None
-            },]
+            vec![
+                CriticalFact {
+                    seq: 1,
+                    finding: "agent-waiting",
+                    agent_type: None
+                },
+                CriticalFact {
+                    seq: 7,
+                    finding: "agent-failed",
+                    agent_type: None
+                },
+            ]
         );
+    }
+
+    fn findings(ring: &HookRing) -> Vec<(u64, &'static str, Option<String>)> {
+        ring.criticals()
+            .into_iter()
+            .map(|c| (c.seq, c.finding, c.agent_type))
+            .collect()
+    }
+
+    fn fail(agent: Option<&str>) -> Value {
+        match agent {
+            Some(id) => {
+                json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "agent_id": id, "agent_type": "dcv2:implementer"})
+            }
+            None => json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash"}),
+        }
+    }
+
+    fn ok(agent: Option<&str>) -> Value {
+        match agent {
+            Some(id) => {
+                json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "agent_id": id, "agent_type": "dcv2:implementer"})
+            }
+            None => json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"}),
+        }
+    }
+
+    /// dcv2-012: the same agent's 3rd consecutive failed tool is one finding; a 4th adds none; a success resets.
+    #[test]
+    fn repeated_tool_failures_alert() {
+        let mut ring = HookRing::default();
+        for event in [fail(None), fail(None)] {
+            ring.push(&event, 0);
+        }
+        assert!(findings(&ring).is_empty(), "two failures are not a streak");
+        ring.push(&fail(None), 0); // seq 3
+        ring.push(&fail(None), 0); // seq 4: the same streak
+        assert_eq!(findings(&ring), [(3, "tool-failures", None)]);
+
+        // Another agent's failures and an interrupted tool do not count toward the main agent's streak, nor break it.
+        let mut ring = HookRing::default();
+        ring.push(&fail(None), 0);
+        ring.push(&fail(Some("a1")), 0);
+        ring.push(&fail(Some("a1")), 0);
+        let mut esc = fail(None);
+        esc["is_interrupt"] = json!(true);
+        ring.push(&esc, 0);
+        ring.push(&fail(None), 0); // seq 5: main's 2nd
+        assert!(findings(&ring).is_empty());
+        ring.push(&fail(Some("a1")), 0); // seq 6: a1's 3rd
+        assert_eq!(
+            findings(&ring),
+            [(6, "tool-failures", Some("dcv2:implementer".into()))]
+        );
+
+        // A success resets the count: 2 + ok + 2 is no streak, a 3rd after the reset is a new one.
+        let mut ring = HookRing::default();
+        for event in [fail(None), fail(None), ok(None), fail(None), fail(None)] {
+            ring.push(&event, 0);
+        }
+        assert!(findings(&ring).is_empty());
+        ring.push(&fail(None), 0); // seq 6
+        ring.push(&ok(None), 0);
+        for _ in 0..3 {
+            ring.push(&fail(None), 0); // seqs 8, 9, 10
+        }
+        assert_eq!(
+            findings(&ring),
+            [(6, "tool-failures", None), (10, "tool-failures", None)]
+        );
+
+        // The finding does not move when the streak's first failures leave the ring.
+        let mut ring = HookRing::default();
+        for _ in 0..3 {
+            ring.push(&fail(None), 0);
+        }
+        for _ in 0..RING_CAP {
+            ring.push(
+                &json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "agent_id": "x"}),
+                0,
+            );
+        }
+        assert!(
+            findings(&ring).is_empty(),
+            "the finding left with its event"
+        );
+        for _ in 0..3 {
+            ring.push(&fail(None), 0);
+        }
+        assert!(
+            findings(&ring).is_empty(),
+            "still the same streak: no new finding"
+        );
+    }
+
+    /// dcv2-012: one failed tool (a grep with no match, a red test-first test) is never a finding.
+    #[test]
+    fn single_tool_failure_does_not_alert() {
+        let mut ring = HookRing::default();
+        for event in [
+            fail(None),
+            ok(None),
+            fail(None),
+            ok(None),
+            fail(Some("a1")),
+            ok(Some("a1")),
+        ] {
+            ring.push(&event, 0);
+        }
+        assert!(findings(&ring).is_empty());
+        let mut esc = fail(None);
+        esc["is_interrupt"] = json!(true);
+        for _ in 0..5 {
+            ring.push(&esc, 0);
+        }
+        assert!(
+            findings(&ring).is_empty(),
+            "Esc-interrupted tools never alert"
+        );
+    }
+
+    /// dcv2-012: a PermissionRequest starts a wait (one finding); more requests of the same agent before it moves on
+    /// are the same wait; the tool's end, a stop or a new prompt ends it.
+    #[test]
+    fn waiting_alert_once_per_wait() {
+        let ask = |agent: Option<&str>| match agent {
+            Some(id) => {
+                json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "agent_id": id, "agent_type": "dcv2:implementer"})
+            }
+            None => json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash"}),
+        };
+        let mut ring = HookRing::default();
+        ring.push(
+            &json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"}),
+            0,
+        );
+        ring.push(&ask(None), 0); // seq 2
+        ring.push(&ask(None), 0); // the same wait
+        ring.push(
+            &json!({"hook_event_name": "Notification", "notification_type": "permission_prompt"}),
+            0,
+        );
+        ring.push(&ask(Some("a1")), 0); // seq 5: a1's own wait
+        assert_eq!(
+            findings(&ring),
+            [
+                (2, "agent-waiting", None),
+                (5, "agent-waiting", Some("dcv2:implementer".into()))
+            ]
+        );
+        ring.push(&ok(None), 0);
+        ring.push(&ask(None), 0); // seq 7: a new wait
+        assert_eq!(findings(&ring).last().unwrap().0, 7);
+        for end in [
+            "PostToolUseFailure",
+            "Stop",
+            "StopFailure",
+            "UserPromptSubmit",
+        ] {
+            let mut ring = HookRing::default();
+            ring.push(&ask(None), 0);
+            ring.push(&json!({"hook_event_name": end}), 0);
+            ring.push(&ask(None), 0);
+            let waits: Vec<_> = findings(&ring)
+                .into_iter()
+                .filter(|f| f.1 == "agent-waiting")
+                .collect();
+            assert_eq!(waits.len(), 2, "{end} ends the wait");
+        }
     }
 }
