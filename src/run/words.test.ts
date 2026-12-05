@@ -695,8 +695,19 @@ describe("tabProgress word", () => {
 });
 
 describe("notifyKindOn", () => {
+  it("waiting_alert_separate_toggle_default_off: agent-waiting is its own opt-in kind, off in an old settings file", () => {
+    expect(OPT_IN_KINDS).toContain("agent-waiting");
+    expect(ATTENTION_KINDS.map((k) => k.key)).toContain("agent-waiting");
+    const old = { master: true, events: { "critical-finding": true } };
+    expect(notifyKindOn(old, "agent-waiting")).toBe(false);
+    expect(notifyKindOn(old, "critical-finding")).toBe(true);
+    expect(notifyKindOn({ master: true, events: { "agent-waiting": true } }, "agent-waiting")).toBe(true);
+    expect(notifyKindOn({ master: true, events: { "agent-waiting": true } }, "critical-finding")).toBe(false);
+    expect(PUSH_KINDS.map((k) => k.key)).not.toContain("agent-waiting");
+  });
+
   it("critical_alert_toggle_default_off: critical-finding is off unless saved on; the rest are on unless saved off", () => {
-    expect(OPT_IN_KINDS).toEqual(["critical-finding"]);
+    expect(OPT_IN_KINDS).toEqual(["critical-finding", "agent-waiting"]);
     expect(notifyKindOn({ master: true, events: {} }, "critical-finding")).toBe(false);
     expect(notifyKindOn({ master: true, events: { "critical-finding": true } }, "critical-finding")).toBe(true);
     expect(notifyKindOn({ master: true, events: {} }, "needs-you")).toBe(true);

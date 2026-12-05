@@ -101,4 +101,26 @@ describe("AttentionNotices", () => {
     await send(event(2));
     expect(screen.queryByRole("button", { name: "Show in Swarm" })).toBeNull();
   });
+
+  it("waiting_alert_separate_toggle_default_off: a wait's notice opens the Swarm page on its event", async () => {
+    emit.mockClear();
+    render(<AttentionNotices />);
+    await act(async () => {});
+    await send({ kind: "agent-waiting", tabId: "t9", windowLabel: "main", runId: null, text: "dcv2: implementer is waiting on you", seq: 4 });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Show in Swarm" }));
+    });
+    expect(emit).toHaveBeenCalledWith("swarm-focus", { tabId: "t9", seq: 4 });
+  });
+
+  it("failed_gate_alerts: a failed gate's notice (no Swarm event) opens the tab's Swarm page", async () => {
+    emit.mockClear();
+    render(<AttentionNotices />);
+    await act(async () => {});
+    await send({ kind: "critical-finding", tabId: "t9", windowLabel: "main", runId: null, text: "dcv2: reviewer (projects/app): the hub gate failed", seq: null });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Show in Swarm" }));
+    });
+    expect(emit).toHaveBeenCalledWith("swarm-focus", { tabId: "t9", seq: null });
+  });
 });

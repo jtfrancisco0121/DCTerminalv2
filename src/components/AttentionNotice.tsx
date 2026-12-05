@@ -17,7 +17,11 @@ export type AttentionEvent = {
 
 /** Open a tab's Swarm page on one of its events: every window hears it, the one holding the tab opens it. */
 export const SWARM_FOCUS_EVENT = "swarm-focus";
-export type SwarmFocus = { tabId: string; seq: number };
+/** `seq` null: a failed hub gate (dcv2-012), which has no Swarm event; the page opens on the tab only. */
+export type SwarmFocus = { tabId: string; seq: number | null };
+
+/** The kinds whose notice has "Show in Swarm" (attention.rs `Kind::opens_swarm`). */
+const SWARM_KINDS: readonly string[] = ["critical-finding", "agent-waiting"];
 
 /** At most this many notices stack; the oldest goes first. */
 export const MAX_NOTICES = 3;
@@ -81,13 +85,13 @@ export function AttentionNotices({ onEvalResults }: { onEvalResults?: (group: st
                   Go to tab
                 </button>
               )}{" "}
-              {notice.kind === "critical-finding" && notice.tabId && typeof notice.seq === "number" && (
+              {SWARM_KINDS.includes(notice.kind) && notice.tabId && (
                 <>
                   <button
                     type="button"
                     className="secondary-button"
                     onClick={() => {
-                      const focus: SwarmFocus = { tabId: notice.tabId!, seq: notice.seq! };
+                      const focus: SwarmFocus = { tabId: notice.tabId!, seq: typeof notice.seq === "number" ? notice.seq : null };
                       focusTab(focus.tabId)
                         .then(() => emit(SWARM_FOCUS_EVENT, focus))
                         .catch((err: unknown) => reportError("Show in Swarm", err, { notify: true }));

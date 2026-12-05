@@ -85,6 +85,8 @@ async function readOrchestration(runDir: string): Promise<Omit<RunData, "prs" | 
 
 /** The opt-in attention kind of critical Swarm events (attention.rs `Kind::CriticalFinding`). */
 const ALERT_KIND = "critical-finding";
+/** dcv2-012: the opt-in kind of an agent waiting on the person's permission (attention.rs `Kind::AgentWaiting`). */
+const WAITING_KIND = "agent-waiting";
 
 type LastMessage =
   | { state: "none" }
@@ -307,10 +309,11 @@ export function SwarmPage({
   }, [focusSeq, events]);
 
   const alertsOn = notify !== null && notifyKindOn(notify, ALERT_KIND);
-  const setAlerts = async (on: boolean) => {
+  const waitingOn = notify !== null && notifyKindOn(notify, WAITING_KIND);
+  const setAlerts = async (on: boolean, kind: string = ALERT_KIND) => {
     if (!notify) return;
     try {
-      onNotifySaved?.(await setNotifySettings({ ...notify, events: { ...notify.events, [ALERT_KIND]: on } }));
+      onNotifySaved?.(await setNotifySettings({ ...notify, events: { ...notify.events, [kind]: on } }));
     } catch (err) {
       reportError("Alerts", err, { notify: true });
     }
@@ -365,10 +368,19 @@ export function SwarmPage({
           />{" "}
           Turn on alerts for critical findings
         </label>
+        <label className="check-label">
+          <input
+            type="checkbox"
+            checked={waitingOn}
+            disabled={notify === null || !notify.master}
+            onChange={(event) => void setAlerts(event.target.checked, WAITING_KIND)}
+          />{" "}
+          Alert when an agent is waiting on me
+        </label>
         <span className="hint">
           {notify && !notify.master
             ? "Notifications are off in Settings."
-            : "For a failed agent in any tab (a failed tool shows in the log only): the agent and what happened, never its task or messages."}
+            : "Critical: a failed agent, an agent's 3rd failed tool in a row, or a failed hub gate (one failed tool shows in the log only). Waiting: an agent asks your permission, once per wait. The agent and what happened, never its task or messages."}
         </span>
       </div>
 
