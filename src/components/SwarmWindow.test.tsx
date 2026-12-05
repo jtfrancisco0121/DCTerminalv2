@@ -165,10 +165,22 @@ describe("SwarmWindow (dcv2-013)", () => {
       windowHandlers.get("resized")?.();
       await vi.advanceTimersByTimeAsync(1000);
     });
-    // Logical px: the physical place over the scale factor.
-    expect(JSON.parse(window.localStorage.getItem(SWARM_BOUNDS_KEY)!)).toEqual({ x: 900, y: 40, width: 820, height: 1000 });
+    // dcv2-015: the position in physical px with the window's scale (the backend places it per platform), the
+    // size in logical px.
+    const kept = { x: 1800, y: 80, width: 820, height: 1000, scale: 2 };
+    expect(JSON.parse(window.localStorage.getItem(SWARM_BOUNDS_KEY)!)).toEqual(kept);
     await openSwarmWindow("tab_1");
-    expect(invoke).toHaveBeenCalledWith("open_swarm_window", { tabId: "tab_1", bounds: { x: 900, y: 40, width: 820, height: 1000 } });
+    expect(invoke).toHaveBeenCalledWith("open_swarm_window", { tabId: "tab_1", bounds: kept });
+  });
+
+  it("swarm_window_placement_mixed_dpi: a place kept before dcv2-015 (no scale) goes as it was, and the backend keeps only its size", async () => {
+    window.localStorage.setItem(SWARM_BOUNDS_KEY, JSON.stringify({ x: 900, y: 40, width: 820, height: 1000 }));
+    await openSwarmWindow("tab_1");
+    expect(invoke).toHaveBeenLastCalledWith("open_swarm_window", { tabId: "tab_1", bounds: { x: 900, y: 40, width: 820, height: 1000 } });
+    // A scale that is not a positive number is nonsense.
+    window.localStorage.setItem(SWARM_BOUNDS_KEY, JSON.stringify({ x: 900, y: 40, width: 820, height: 1000, scale: 0 }));
+    await openSwarmWindow("tab_1");
+    expect(invoke).toHaveBeenLastCalledWith("open_swarm_window", { tabId: "tab_1", bounds: null });
   });
 
   it("nothing kept, or nonsense kept: the backend picks the default place", async () => {

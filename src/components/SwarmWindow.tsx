@@ -90,11 +90,13 @@ export function SwarmWindow({ tabId }: { tabId: string }) {
           Promise.all([win.outerPosition(), win.innerSize(), win.scaleFactor()]).then(
             ([position, size, scale]) => {
               if (disposed || !(scale > 0)) return;
+              // The position stays physical (dcv2-015: the backend places it per platform); the size is logical.
               saveSwarmBounds({
-                x: position.x / scale,
-                y: position.y / scale,
+                x: position.x,
+                y: position.y,
                 width: size.width / scale,
                 height: size.height / scale,
+                scale,
               });
             },
             () => undefined,

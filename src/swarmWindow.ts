@@ -12,8 +12,13 @@ export const SWARM_POP_IN_EVENT = "swarm-pop-in";
 /** Where the last Swarm window's size and position are kept. */
 export const SWARM_BOUNDS_KEY = "dcv2.swarmWindow.bounds";
 
-/** A window's place on the desktop, in logical px. */
-export type SwarmBounds = { x: number; y: number; width: number; height: number };
+/**
+ * A window's place (src-tauri/src/swarm_window.rs `Bounds`): its outer position in physical px and its scale factor
+ * then, its inner size in logical px. dcv2-015: the backend turns the position into the platform's own desktop units
+ * (points on macOS, physical px elsewhere); a position over its own monitor's scale could name two monitors. No
+ * `scale`: kept before dcv2-015; the backend uses its size only.
+ */
+export type SwarmBounds = { x: number; y: number; width: number; height: number; scale?: number };
 
 /** The Swarm window label of a tab (as the backend names it). */
 export function swarmWindowLabel(tabId: string): string {
@@ -32,10 +37,12 @@ export function loadSwarmBounds(): SwarmBounds | null {
     const raw = window.localStorage.getItem(SWARM_BOUNDS_KEY);
     if (!raw) return null;
     const value = JSON.parse(raw) as Partial<SwarmBounds>;
-    const { x, y, width, height } = value;
+    const { x, y, width, height, scale } = value;
     if (![x, y, width, height].every((n) => typeof n === "number" && Number.isFinite(n))) return null;
     if ((width as number) <= 0 || (height as number) <= 0) return null;
-    return { x: x!, y: y!, width: width!, height: height! };
+    if (scale === undefined) return { x: x!, y: y!, width: width!, height: height! };
+    if (typeof scale !== "number" || !Number.isFinite(scale) || scale <= 0) return null;
+    return { x: x!, y: y!, width: width!, height: height!, scale };
   } catch {
     return null;
   }
