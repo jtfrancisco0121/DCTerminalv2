@@ -419,7 +419,9 @@ pub fn install_macos_menu(app: &tauri::App) -> tauri::Result<()> {
         app.on_menu_event(|app, event| match event.id().as_ref() {
             "new-window" => request_new_window(app),
             CLOSE_WINDOW_ITEM => {
-                if let Some(window) = focused_label(app).and_then(|l| app.get_webview_window(&l)) {
+                if let Some(window) =
+                    menu_target(app, CLOSE_WINDOW_ITEM).and_then(|l| app.get_webview_window(&l))
+                {
                     // A close request like the title bar's: it asks first.
                     let _ = window.close();
                 }
@@ -455,7 +457,34 @@ pub fn install_macos_menu(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Ask the focused window to open the account picker. With no window, restore one.
+/// The window a menu item goes to, for the app (see [`menu_window`]).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn menu_target(app: &AppHandle, item: &str) -> Option<String> {
+    let owner = |label: &str| {
+        let state = app.try_state::<Mutex<StateStore>>()?;
+        let state = state.lock().ok()?;
+        crate::swarm_window::context_window(&state, label)
+    };
+    menu_window(item, focused_label(app).as_deref(), owner)
+}
+
+/// The window a menu item goes to: the focused one, except that a focused Swarm
+/// window (dcv2-013) passes every item but Close Window to its tab's window.
+/// None: no window to send to (a window is restored instead).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn menu_window(
+    item: &str,
+    focused: Option<&str>,
+    owner_of: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let focused = focused?;
+    if item == CLOSE_WINDOW_ITEM || !crate::swarm_window::is_swarm_window(focused) {
+        return Some(focused.to_string());
+    }
+    owner_of(focused)
+}
+
+/// The focused window, if any.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn focused_label(app: &AppHandle) -> Option<String> {
     app.webview_windows()
@@ -472,7 +501,7 @@ fn focused_label(app: &AppHandle) -> Option<String> {
 /// A page menu item: to the focused window, or, with none, a restored one.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn send_to_focused(app: &AppHandle, id: &str) {
-    match focused_label(app) {
+    match menu_target(app, id) {
         Some(label) => {
             let _ = app.emit_to(label, MENU_EVENT, id.to_string());
         }
@@ -482,9 +511,11 @@ fn send_to_focused(app: &AppHandle, id: &str) {
     }
 }
 
+/// Ask the focused window (a Swarm window's tab's window) to open the account
+/// picker. With no window, restore one.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn request_new_window(app: &AppHandle) {
-    if let Some(label) = focused_label(app) {
+    if let Some(label) = menu_target(app, NEW_WINDOW_EVENT) {
         let _ = app.emit_to(label, NEW_WINDOW_EVENT, ());
         return;
     }
@@ -717,15 +748,14 @@ fn ask_to_close_window(app: &AppHandle, label: &str, live: usize) {
 }
 
 fn on_window_destroyed(app: &AppHandle, label: &str) {
-    // A Swarm window (dcv2-013) holds no tabs and is never saved.
-    if crate::swarm_window::is_swarm_window(label) {
-        return;
-    }
     // An open still starting in this window sees the window gone (it is
     // checked right before the spawn) or is killed here.
     let tab_ids = window_tab_ids(app, label);
-    // Its tabs' Swarm windows go with it.
-    crate::swarm_window::close_swarm_windows(app, &tab_ids);
+    // dcv2-013: its tabs' Swarm windows go with it; a Swarm window itself holds
+    // no tabs and is never saved, so nothing else is done for it.
+    if crate::swarm_window::after_window_destroyed(app, label, &tab_ids) {
+        return;
+    }
     if let Some(terminals) = app.try_state::<Mutex<crate::pty::PtyRegistry>>() {
         for id in &tab_ids {
             crate::pty::kill_tab_pty(&terminals, id);
@@ -940,6 +970,12 @@ pub(crate) fn valid_window_label(label: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// A saved label that may be restored as an account window: one that can name a
+/// window and is not a Swarm window (dcv2-013; never saved, refused if hand-added).
+pub(crate) fn restorable_window_label(label: &str) -> bool {
+    valid_window_label(label) && !crate::swarm_window::is_swarm_window(label)
+}
+
 /// Recreate saved windows other than the one Tauri already opened, and
 /// title them. Labels that cannot name a window are skipped, and when no
 /// window came up at all (none saved, or none could be built) `main` is
@@ -961,7 +997,7 @@ pub fn restore_saved_windows(app: &AppHandle) {
     };
     let mut shown = 0;
     for label in labels {
-        if !valid_window_label(&label) {
+        if !restorable_window_label(&label) {
             eprintln!("DCTerminalv2: skipped a saved window with a bad label: {label:?}");
             continue;
         }
@@ -1205,6 +1241,9 @@ pub(crate) fn move_window_to_account(
     label: &str,
     account_id: &str,
 ) -> Result<WindowContext, String> {
+    if crate::swarm_window::is_swarm_window(label) {
+        return Err("A Swarm window has no account of its own.".into());
+    }
     if !account_exists(settings.claude(), account_id) {
         return Err("That Claude account is not in Settings.".into());
     }
@@ -1706,6 +1745,52 @@ mod tests {
         assert!(!ctx.account_missing);
         assert_eq!(ctx.account_id, "work");
         assert_eq!(state.account_for_window("win-2"), "work");
+    }
+
+    #[test]
+    fn menu_items_from_a_swarm_window_reach_its_tabs_window() {
+        let owner = |label: &str| (label == "swarm-tab_1").then(|| "win-2".to_string());
+        for item in [
+            "new-tab",
+            "new-window",
+            SETTINGS_ITEM,
+            "close-tab",
+            "reopen-closed:tab_4",
+        ] {
+            assert_eq!(
+                menu_window(item, Some("swarm-tab_1"), owner).as_deref(),
+                Some("win-2"),
+                "{item}"
+            );
+            assert_eq!(
+                menu_window(item, Some("main"), owner).as_deref(),
+                Some("main"),
+                "{item}"
+            );
+        }
+        // Close Window closes the Swarm window itself.
+        assert_eq!(
+            menu_window(CLOSE_WINDOW_ITEM, Some("swarm-tab_1"), owner).as_deref(),
+            Some("swarm-tab_1")
+        );
+        // A Swarm window whose tab is gone, or no focused window: none (a window is restored).
+        assert_eq!(menu_window("new-tab", Some("swarm-tab_9"), owner), None);
+        assert_eq!(menu_window("new-tab", None, owner), None);
+    }
+
+    #[test]
+    fn a_swarm_window_is_never_restored_nor_given_an_account() {
+        assert!(restorable_window_label("main"));
+        assert!(restorable_window_label("win-2"));
+        assert!(!restorable_window_label("swarm-tab_1"));
+        assert!(!restorable_window_label("../x"));
+        let dir = crate::test_support::TempDir::new("windows_swarm_account");
+        let mut state = StateStore::open_path(dir.join("state.json")).unwrap();
+        let settings = SettingsStore::open(dir.path()).unwrap();
+        let err =
+            move_window_to_account(&mut state, &settings, "swarm-tab_1", "default").unwrap_err();
+        assert_eq!(err, "A Swarm window has no account of its own.");
+        assert!(!state.data.windows.iter().any(|w| w.id == "swarm-tab_1"));
     }
 
     #[test]
