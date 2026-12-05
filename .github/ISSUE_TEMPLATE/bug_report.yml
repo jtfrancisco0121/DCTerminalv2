@@ -20,7 +20,7 @@ body:
     id: version
     attributes:
       label: App version and OS
-      placeholder: "DCTerminalv2 0.1.0, macOS 15 (Apple silicon)"
+      placeholder: "DCTerminalv2 0.2.0, macOS 15 (Apple silicon)"
     validations:
       required: true
   - type: textarea
