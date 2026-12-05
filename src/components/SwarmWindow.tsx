@@ -8,7 +8,9 @@ import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useCallback, useEffect, useState } from "react";
 import { focusTab, getAppState, getSettings, windowContext, type NotifySettings, type TabSummary, type WindowContext } from "../bridge";
+import { keyAction } from "../pageActions";
 import { TAB_STATE_EVENT, usePushRefresh } from "../run/events";
+import { detectPlatform } from "../terminal/keys";
 import { saveSwarmBounds, SWARM_OPEN_TRACE_EVENT, SWARM_POP_IN_EVENT, type SwarmOpenTrace } from "../swarmWindow";
 import { reportError } from "../uiErrors";
 import { SWARM_FOCUS_EVENT, type SwarmFocus } from "./AttentionNotice";
@@ -123,6 +125,19 @@ export function SwarmWindow({ tabId }: { tabId: string }) {
       window.clearTimeout(timer);
       unlisten.forEach((fn) => fn());
     };
+  }, []);
+
+  // dcv2-015: where there is no native menu (Windows, Linux), the close-tab key (Ctrl+Shift+W) closes this window
+  // only, as the menu's Close Tab does on macOS. Every other shortcut is the tab's window's.
+  useEffect(() => {
+    const platform = detectPlatform(navigator.platform);
+    const onKey = (event: KeyboardEvent) => {
+      if (keyAction(event, platform)?.kind !== "close-tab") return;
+      event.preventDefault();
+      closeThisWindow();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   const popIn = () => {

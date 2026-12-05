@@ -219,6 +219,37 @@ describe("SwarmWindow (dcv2-013)", () => {
     expect(screen.queryByRole("region", { name: "Swarm" })).toBeNull();
   });
 
+  it("swarm_window_ctrl_shift_w_closes_it: Ctrl+Shift+W (Windows, Linux: no native menu) closes this window only", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get");
+    try {
+      for (const name of ["Win32", "Linux x86_64"]) {
+        platform.mockReturnValue(name);
+        destroy.mockClear();
+        render(<SwarmWindow tabId="tab_1" />);
+        await screen.findByTestId("props");
+        // Another shortcut (a new tab) does nothing here.
+        fireEvent.keyDown(window, { key: "T", ctrlKey: true, shiftKey: true });
+        expect(destroy, name).not.toHaveBeenCalled();
+        const event = new KeyboardEvent("keydown", { key: "W", ctrlKey: true, shiftKey: true, cancelable: true });
+        await act(async () => void window.dispatchEvent(event));
+        expect(destroy, name).toHaveBeenCalledTimes(1);
+        expect(event.defaultPrevented, name).toBe(true);
+        cleanup();
+      }
+      // macOS: Cmd+W is the menu's (the test above); the page leaves the key alone.
+      platform.mockReturnValue("MacIntel");
+      destroy.mockClear();
+      render(<SwarmWindow tabId="tab_1" />);
+      await screen.findByTestId("props");
+      fireEvent.keyDown(window, { key: "w", metaKey: true });
+      expect(destroy).not.toHaveBeenCalled();
+      expect(emitTo).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
   it("the menu's Close Tab (Cmd+W, kept by a Swarm window: windows.rs SWARM_OWN_ITEMS) closes this window only", async () => {
     render(<SwarmWindow tabId="tab_1" />);
     await screen.findByTestId("props");
