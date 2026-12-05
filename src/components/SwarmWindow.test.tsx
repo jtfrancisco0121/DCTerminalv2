@@ -91,6 +91,7 @@ vi.mock("./SwarmPage", () => ({
     focusSeq?: number | null;
     onPopIn?: () => void;
     onPopOut?: () => void;
+    onOpenTrace?: (agentId: string) => void;
     onClose: () => void;
   }) => (
     <section role="region" aria-label="Swarm">
@@ -99,6 +100,7 @@ vi.mock("./SwarmPage", () => ({
       </span>
       <span data-testid="run-dir">{props.runDir ?? "none"}</span>
       {props.onPopIn && <button onClick={props.onPopIn}>Pop in</button>}
+      {props.onOpenTrace && <button onClick={() => props.onOpenTrace!("a2")}>Open in Trace</button>}
       <button onClick={props.onClose}>Close</button>
     </section>
   ),
@@ -139,6 +141,22 @@ describe("SwarmWindow (dcv2-013)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Pop in" }));
     await vi.waitFor(() => expect(destroy).toHaveBeenCalled());
     expect(order).toEqual(["focusTab tab_1", "emitTo win-2 swarm-pop-in tab_1", "destroy"]);
+  });
+
+  it("swarm_window_open_in_trace: Open in Trace brings the tab's window to the front and opens the agent's Trace there; this window stays", async () => {
+    state = { ...state, tabs: [{ ...tab, runDir: "/runs/r-1" }] };
+    render(<SwarmWindow tabId="tab_1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open in Trace" }));
+    await vi.waitFor(() => expect(emitTo).toHaveBeenCalled());
+    expect(emitTo).toHaveBeenCalledWith("win-2", "swarm-open-trace", { tabId: "tab_1", agentId: "a2" });
+    expect(order).toEqual(["focusTab tab_1", "emitTo win-2 swarm-open-trace [object Object]"]);
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it("swarm_window_open_in_trace: a plain tab (no run) offers no Open in Trace, as in the page", async () => {
+    render(<SwarmWindow tabId="tab_1" />);
+    await screen.findByTestId("props");
+    expect(screen.queryByRole("button", { name: "Open in Trace" })).toBeNull();
   });
 
   it("Close closes the window only", async () => {

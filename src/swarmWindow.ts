@@ -9,6 +9,9 @@ import { Window } from "@tauri-apps/api/window";
 
 /** Sent to a tab's window by its Swarm window's "Pop in" (payload: the tab id). */
 export const SWARM_POP_IN_EVENT = "swarm-pop-in";
+/** Sent to a tab's window by its Swarm window's "Open in Trace" (dcv2-015): that window opens the run's Trace. */
+export const SWARM_OPEN_TRACE_EVENT = "swarm-open-trace";
+export type SwarmOpenTrace = { tabId: string; agentId: string };
 /** Where the last Swarm window's size and position are kept. */
 export const SWARM_BOUNDS_KEY = "dcv2.swarmWindow.bounds";
 
