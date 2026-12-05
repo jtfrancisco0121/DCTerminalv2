@@ -8,8 +8,10 @@ import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useCallback, useEffect, useState } from "react";
 import { focusTab, getAppState, getSettings, windowContext, type NotifySettings, type TabSummary, type WindowContext } from "../bridge";
+import { keyAction } from "../pageActions";
 import { TAB_STATE_EVENT, usePushRefresh } from "../run/events";
-import { saveSwarmBounds, SWARM_POP_IN_EVENT } from "../swarmWindow";
+import { detectPlatform } from "../terminal/keys";
+import { saveSwarmBounds, SWARM_OPEN_TRACE_EVENT, SWARM_POP_IN_EVENT, type SwarmOpenTrace } from "../swarmWindow";
 import { reportError } from "../uiErrors";
 import { SWARM_FOCUS_EVENT, type SwarmFocus } from "./AttentionNotice";
 import { SwarmPage } from "./SwarmPage";
@@ -90,11 +92,13 @@ export function SwarmWindow({ tabId }: { tabId: string }) {
           Promise.all([win.outerPosition(), win.innerSize(), win.scaleFactor()]).then(
             ([position, size, scale]) => {
               if (disposed || !(scale > 0)) return;
+              // The position stays physical (dcv2-015: the backend places it per platform); the size is logical.
               saveSwarmBounds({
-                x: position.x / scale,
-                y: position.y / scale,
+                x: position.x,
+                y: position.y,
                 width: size.width / scale,
                 height: size.height / scale,
+                scale,
               });
             },
             () => undefined,
@@ -123,12 +127,34 @@ export function SwarmWindow({ tabId }: { tabId: string }) {
     };
   }, []);
 
+  // dcv2-015: where there is no native menu (Windows, Linux), the close-tab key (Ctrl+Shift+W) closes this window
+  // only, as the menu's Close Tab does on macOS. Every other shortcut is the tab's window's.
+  useEffect(() => {
+    const platform = detectPlatform(navigator.platform);
+    const onKey = (event: KeyboardEvent) => {
+      if (keyAction(event, platform)?.kind !== "close-tab") return;
+      event.preventDefault();
+      closeThisWindow();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const popIn = () => {
     if (!ctx) return;
     // The tab's window comes to the front with the tab selected, then opens the page.
     focusTab(tabId)
       .then(() => emitTo(ctx.id, SWARM_POP_IN_EVENT, tabId))
       .then(closeThisWindow, (err: unknown) => reportError("Pop in", err, { notify: true }));
+  };
+
+  // dcv2-015: the Trace opens in the tab's window, as the menu's items do (windows.rs menu_window); this one stays.
+  const openTrace = (agentId: string) => {
+    if (!ctx) return;
+    const ask: SwarmOpenTrace = { tabId, agentId };
+    focusTab(tabId)
+      .then(() => emitTo(ctx.id, SWARM_OPEN_TRACE_EVENT, ask))
+      .catch((err: unknown) => reportError("Open in Trace", err, { notify: true }));
   };
 
   return (
@@ -143,6 +169,7 @@ export function SwarmWindow({ tabId }: { tabId: string }) {
           onNotifySaved={setNotify}
           focusSeq={focusSeq}
           onPopIn={popIn}
+          onOpenTrace={tab.runDir ? openTrace : undefined}
           onClose={closeThisWindow}
         />
       ) : (

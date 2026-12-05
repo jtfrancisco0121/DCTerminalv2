@@ -39,7 +39,7 @@ import { RunPanel } from "./components/RunPanel";
 import { TracePanel } from "./components/TracePanel";
 import { ComparePage } from "./components/ComparePage";
 import { SwarmPage } from "./components/SwarmPage";
-import { openSwarmWindow, SWARM_POP_IN_EVENT, swarmWindowOpen } from "./swarmWindow";
+import { openSwarmWindow, SWARM_OPEN_TRACE_EVENT, SWARM_POP_IN_EVENT, swarmWindowOpen, type SwarmOpenTrace } from "./swarmWindow";
 import { EvalDialog } from "./components/EvalDialog";
 import { EvalResults } from "./components/EvalResults";
 import { TraceSearch, type SearchState } from "./components/TraceSearch";
@@ -339,6 +339,14 @@ function App() {
       () => setPage((open) => (open === "swarm" ? null : open)),
       (err: unknown) => fail("Swarm window", err),
     );
+  };
+  // dcv2-015: "Open in Trace" in a Swarm window of this window's tab: its run's Trace opens here, on the agent. The
+  // run folder is this window's own record of the tab, never the event's.
+  const swarmOpenTraceRef = useRef<(ask: SwarmOpenTrace) => void>(() => {});
+  swarmOpenTraceRef.current = (ask) => {
+    if (typeof ask?.agentId !== "string") return;
+    const runDir = state?.tabs.find((t) => t.id === ask.tabId)?.runDir;
+    if (runDir) openTrace({ runDir }, ask.agentId);
   };
   // dcv2-013: "Pop in" in a Swarm window of this window's tab: show its page here.
   const swarmPopInRef = useRef<(tabId: string) => void>(() => {});
@@ -754,6 +762,7 @@ function App() {
       // A trace link arrived: pull it (the event carries nothing).
       keep(win.listen("run-link", () => void pullRunLinkRef.current()));
       keep(win.listen<string>(SWARM_POP_IN_EVENT, (event) => swarmPopInRef.current(event.payload)));
+      keep(win.listen<SwarmOpenTrace>(SWARM_OPEN_TRACE_EVENT, (event) => swarmOpenTraceRef.current(event.payload)));
       keep(
         win.listen<string>("menu", (event) => {
           if (event.payload === "import-dev") {

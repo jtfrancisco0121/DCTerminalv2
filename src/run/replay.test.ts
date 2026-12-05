@@ -63,6 +63,46 @@ describe("replay", () => {
     expect(at.orchestration).toHaveLength(2);
   });
 
+  it("replay_main_session_activity_from_events: the main session's state at the cursor comes from the events before it", () => {
+    const at = (seq: number, event: string, over: Partial<HookEvent> = {}): HookEvent => ({ ...ev(seq, T0 + seq * 1000), event, ...over });
+    const steps = replayTimeline([
+      at(1, "SessionStart"),
+      at(2, "UserPromptSubmit"),
+      at(3, "PermissionRequest", { severity: "warning" }),
+      at(4, "PostToolUse"),
+      at(5, "SubagentStart", { agentId: "a1" }),
+      // The orchestrator's turn ends while a sub-agent still runs: it waits on the agent, not on you.
+      at(6, "Stop"),
+      at(7, "Notification", { severity: "warning" }),
+      at(8, "SubagentStop", { agentId: "a1" }),
+      at(9, "Stop"),
+      at(10, "UserPromptSubmit"),
+      at(11, "StopFailure", { severity: "critical" }),
+      at(12, "Notification", { severity: "info" }),
+      at(13, "SessionEnd"),
+      at(14, "PreToolUse"),
+    ]);
+    const source = { subagents: [], orchestration: [], activity: "waiting" };
+    const got = steps.slice(0, -1).map((_, i) => replayAt(steps, i, source).activity);
+    expect(got).toEqual([
+      "waiting",
+      "working",
+      "needs-you",
+      "working",
+      "working",
+      "working",
+      "needs-you",
+      "needs-you",
+      "waiting",
+      "working",
+      "waiting",
+      "waiting",
+      "unknown",
+    ]);
+    // The last event is the page as it is now: the tab's own activity.
+    expect(replayAt(steps, steps.length - 1, source).activity).toBe("waiting");
+  });
+
   it("a cursor past either end is held inside the timeline", () => {
     expect(replayAt(timeline, -3, { subagents: agents, orchestration: [], activity: null }).events).toHaveLength(1);
     expect(replayAt(timeline, 99, { subagents: agents, orchestration: [], activity: null }).events).toHaveLength(3);

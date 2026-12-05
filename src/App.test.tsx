@@ -458,6 +458,22 @@ describe("App Swarm pop-out (dcv2-013)", () => {
     expect(await screen.findByRole("region", { name: "Swarm" })).toBeTruthy();
     state = { ...state, activeTabId: null, tabs: [] };
   });
+
+  it("swarm_window_open_in_trace: Open in Trace from the Swarm window opens the tab's run Trace here, on the agent", async () => {
+    const { flightSession } = await import("./flight/api");
+    vi.mocked(flightSession).mockClear();
+    const run = { ...tab, runDir: "/d/runs/r-1" };
+    state = { ...state, activeTabId: run.id, tabs: [run] };
+    render(<App />);
+    expect(await screen.findByTestId("status-account")).toBeTruthy();
+    // Another window's tab, or a tab with no run, opens nothing here.
+    await act(async () => windowEvents.get("swarm-open-trace")?.({ payload: { tabId: "tab_elsewhere", agentId: "a2" } }));
+    expect(screen.queryByRole("region", { name: "Trace" })).toBeNull();
+    await act(async () => windowEvents.get("swarm-open-trace")?.({ payload: { tabId: run.id, agentId: "a2" } }));
+    expect(await screen.findByRole("region", { name: "Trace" })).toBeTruthy();
+    expect(vi.mocked(flightSession)).toHaveBeenCalledWith(expect.objectContaining({ runDir: "/d/runs/r-1", agent: "a2" }));
+    state = { ...state, activeTabId: null, tabs: [] };
+  });
 });
 
 describe("App tab cycling and font zoom", () => {

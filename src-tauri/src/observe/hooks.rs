@@ -620,6 +620,17 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
+    /// The main session's PermissionRequest of the real 2.1.326 capture (its last line; dcv2-015).
+    fn real_permission_request() -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/fixtures/claude-2.1.326/hooks/PermissionRequest.real.jsonl");
+        let text = std::fs::read_to_string(path).unwrap();
+        let payload: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(payload["hook_event_name"], "PermissionRequest");
+        assert!(payload.get("agent_id").is_none(), "the main session's");
+        payload
+    }
+
     /// The backticked names of the doc bullet that starts with `lead`.
     fn doc_list(lead: &str) -> Vec<String> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/launch.md");
@@ -672,7 +683,6 @@ mod tests {
             ("Stop.json", "Stop"),
             ("SessionEnd.json", "SessionEnd"),
             ("Notification.synthetic.json", "Notification"),
-            ("PermissionRequest.synthetic.json", "PermissionRequest"),
         ] {
             let payload = fixture(file);
             assert_eq!(payload["hook_event_name"], event, "{file}");
@@ -723,10 +733,7 @@ mod tests {
             assert_eq!(state.activity, want, "{file}");
         }
         assert_eq!(state.subagents_running, 0);
-        state.apply(
-            &forward::reduce(&fixture("PermissionRequest.synthetic.json")),
-            2,
-        );
+        state.apply(&forward::reduce(&real_permission_request()), 2);
         assert_eq!(state.activity, TabActivity::NeedsYou);
         state.apply(&json!({"hook_event_name": "PostToolUse"}), 3);
         assert_eq!(state.activity, TabActivity::Working);
@@ -1083,7 +1090,7 @@ mod tests {
         let server = HookServer::start().unwrap();
         let token = server.register_tab("tab-h");
         let port = server.port.to_string();
-        let payload = serde_json::to_vec(&fixture("PermissionRequest.synthetic.json")).unwrap();
+        let payload = serde_json::to_vec(&real_permission_request()).unwrap();
         assert!(forward::forward(
             Some(&port),
             Some(&token),
@@ -1392,7 +1399,8 @@ mod af11_tests {
             }
             seen += 1;
         }
-        assert!(seen >= 16, "{version}: {seen} fixtures");
+        // 2.1.287 has 15 since its synthetic PermissionRequest gave way to the real 2.1.326 capture (dcv2-015).
+        assert!(seen >= 15, "{version}: {seen} fixtures");
     }
 
     #[test]
@@ -1467,7 +1475,7 @@ mod claude_2_1_326_tests {
             events.push(event);
         }
         // Every registered event `-p` can fire was recorded (PostToolUseFailure from a failing `cat`, dcv2-009);
-        // Notification, PermissionRequest and StopFailure need a live tab.
+        // PermissionRequest is a live tab's capture (dcv2-015); Notification and StopFailure need one too.
         assert!(events.iter().any(|e| e == "PostToolUseFailure"));
         for event in EVENTS {
             let live_only = ["Notification", "PermissionRequest", "StopFailure"];

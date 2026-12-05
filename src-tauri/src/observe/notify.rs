@@ -184,11 +184,24 @@ impl Notifier for AppNotifier {
     }
 }
 
+/// The window that asks for attention: an account window (the first by
+/// label, so always the same one), never a Swarm pop-out (dcv2-015), whose
+/// taskbar entry is not the app's.
+fn attention_window<'a>(labels: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    labels
+        .into_iter()
+        .filter(|label| !crate::swarm_window::is_swarm_window(label))
+        .min()
+}
+
 /// Bounces the dock icon (macOS) or flashes the taskbar entry (Windows).
 fn bounce(app: &AppHandle, critical: bool) {
     use tauri::UserAttentionType::{Critical, Informational};
     let kind = if critical { Critical } else { Informational };
-    if let Some(window) = app.webview_windows().into_values().next() {
+    let windows = app.webview_windows();
+    if let Some(window) =
+        attention_window(windows.keys().map(String::as_str)).and_then(|label| windows.get(label))
+    {
         let _ = window.request_user_attention(Some(kind));
     }
 }
@@ -342,6 +355,21 @@ mod tests {
             "cleared with the master off"
         );
         assert_eq!(badge_count(&Snapshot::default(), &on), 0);
+    }
+
+    /// dcv2-015: the dock bounce or taskbar flash goes to an account window, never a Swarm pop-out.
+    #[test]
+    fn attention_flash_targets_an_account_window() {
+        assert_eq!(
+            attention_window(["swarm-tab_1", "win-2", "swarm-tab_2", "main"]),
+            Some("main")
+        );
+        assert_eq!(attention_window(["swarm-tab_1", "win-2"]), Some("win-2"));
+        // Every order of the same windows gives the same one.
+        assert_eq!(attention_window(["win-2", "swarm-tab_1"]), Some("win-2"));
+        // Only Swarm windows open (cannot happen: they close with their tab's window): no flash.
+        assert_eq!(attention_window(["swarm-tab_1"]), None);
+        assert_eq!(attention_window([]), None);
     }
 
     #[test]

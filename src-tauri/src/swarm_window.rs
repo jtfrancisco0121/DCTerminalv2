@@ -27,14 +27,80 @@ pub const MAX_SIDE: f64 = 8192.0;
 /// (from its top-left corner) is on a screen, so the title bar can be reached.
 const GRAB_POINT: (f64, f64) = (48.0, 16.0);
 
-/// A window's place on the desktop, in logical px.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// A screen's place on the desktop, in the desktop's own units ([`Desktop`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+/// The place the page remembered for the last Swarm window: its outer
+/// position in physical px with the window's scale at the time, and its inner
+/// size in logical px. No `scale`: kept by a build before dcv2-015, whose
+/// position (physical px over the scale) can name a spot on two monitors of
+/// different scales; only its size is used.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub scale: Option<f64>,
+}
+
+/// A monitor as tao reports it: position and size in physical px, and its scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Monitor {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+}
+
+/// The coordinates the system places windows in (dcv2-015).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Desktop {
+    /// macOS: points. tao reports a monitor's or a window's position as its
+    /// points times that monitor's or window's own scale.
+    Points,
+    /// Windows and Linux: physical px, one space for every monitor.
+    Physical,
+}
+
+impl Desktop {
+    /// This build's desktop.
+    pub const HOST: Desktop = if cfg!(target_os = "macos") {
+        Desktop::Points
+    } else {
+        Desktop::Physical
+    };
+
+    /// A monitor's place in this desktop.
+    pub fn rect(self, m: &Monitor) -> Rect {
+        let scale = match self {
+            Desktop::Points => m.scale.max(0.1),
+            Desktop::Physical => 1.0,
+        };
+        Rect {
+            x: m.x / scale,
+            y: m.y / scale,
+            width: m.width / scale,
+            height: m.height / scale,
+        }
+    }
+
+    /// How many desktop units one logical px of a window at `scale` is.
+    fn per_logical_px(self, scale: f64) -> f64 {
+        match self {
+            Desktop::Points => 1.0,
+            Desktop::Physical => scale,
+        }
+    }
 }
 
 /// Where a Swarm window opens: its size, and its position when the
@@ -105,9 +171,14 @@ pub fn other_account_windows<'a>(
         .count()
 }
 
-/// Where a Swarm window opens, from the remembered bounds and the screens
-/// (both logical px). Sizes are clamped; a position off every screen is dropped.
-pub fn swarm_geometry(remembered: Option<Rect>, screens: &[Rect]) -> Geometry {
+/// Where a Swarm window opens, from the remembered bounds and the monitors:
+/// the size in logical px, the position in `desktop` units. Sizes are clamped;
+/// a position off every screen, or kept without its scale, is dropped.
+pub fn swarm_geometry(
+    remembered: Option<Bounds>,
+    monitors: &[Monitor],
+    desktop: Desktop,
+) -> Geometry {
     let fallback = Geometry {
         width: DEFAULT_SIZE.0,
         height: DEFAULT_SIZE.1,
@@ -121,30 +192,46 @@ pub fn swarm_geometry(remembered: Option<Rect>, screens: &[Rect]) -> Geometry {
     }
     let width = r.width.clamp(MIN_SIZE.0, MAX_SIDE);
     let height = r.height.clamp(MIN_SIZE.1, MAX_SIDE);
-    let (gx, gy) = (r.x + GRAB_POINT.0, r.y + GRAB_POINT.1);
-    let on_screen = screens
+    let scale = match r.scale {
+        None => {
+            return Geometry {
+                width,
+                height,
+                position: None,
+            }
+        }
+        Some(scale) if scale.is_finite() && scale > 0.0 => scale,
+        Some(_) => return fallback,
+    };
+    // Physical px to desktop units: points divide by the window's own scale.
+    let (x, y) = match desktop {
+        Desktop::Points => (r.x / scale, r.y / scale),
+        Desktop::Physical => (r.x, r.y),
+    };
+    let grab = desktop.per_logical_px(scale);
+    let (gx, gy) = (x + GRAB_POINT.0 * grab, y + GRAB_POINT.1 * grab);
+    let on_screen = monitors
         .iter()
+        .map(|m| desktop.rect(m))
         .any(|s| gx >= s.x && gx < s.x + s.width && gy >= s.y && gy < s.y + s.height);
     Geometry {
         width,
         height,
-        position: on_screen.then_some((r.x, r.y)),
+        position: on_screen.then_some((x, y)),
     }
 }
 
-/// The screens, in logical px.
-fn screens(app: &AppHandle) -> Vec<Rect> {
+/// The monitors, as tao reports them.
+fn monitors(app: &AppHandle) -> Vec<Monitor> {
     app.available_monitors()
         .unwrap_or_default()
         .iter()
-        .map(|m| {
-            let scale = m.scale_factor().max(0.1);
-            Rect {
-                x: f64::from(m.position().x) / scale,
-                y: f64::from(m.position().y) / scale,
-                width: f64::from(m.size().width) / scale,
-                height: f64::from(m.size().height) / scale,
-            }
+        .map(|m| Monitor {
+            x: f64::from(m.position().x),
+            y: f64::from(m.position().y),
+            width: f64::from(m.size().width),
+            height: f64::from(m.size().height),
+            scale: m.scale_factor(),
         })
         .collect()
 }
@@ -162,13 +249,16 @@ pub(crate) trait SwarmHost {
     fn has_window(&self, label: &str) -> bool;
     /// Unminimize, show and focus the window.
     fn focus(&self, label: &str) -> Result<(), String>;
+    /// Build the window. Some(place): it was built hidden and waits for [`SwarmHost::show_at`].
     fn build(
         &self,
         label: &str,
         tab_id: &str,
         title: &str,
-        bounds: Option<Rect>,
-    ) -> Result<(), String>;
+        bounds: Option<Bounds>,
+    ) -> Result<Option<(f64, f64)>, String>;
+    /// Move a window built hidden to `at` (physical px), then show and focus it.
+    fn show_at(&self, label: &str, at: (f64, f64)) -> Result<(), String>;
     fn destroy(&self, label: &str);
     fn window_labels(&self) -> Vec<String>;
 }
@@ -215,7 +305,7 @@ fn opening_now(label: &str) -> bool {
 pub(crate) fn open_with<H: SwarmHost + ?Sized>(
     host: &H,
     tab_id: &str,
-    bounds: Option<Rect>,
+    bounds: Option<Bounds>,
 ) -> Result<String, String> {
     let label = swarm_window_label(tab_id)
         .ok_or_else(|| "That tab cannot have a Swarm window.".to_string())?;
@@ -227,21 +317,28 @@ pub(crate) fn open_with<H: SwarmHost + ?Sized>(
         host.focus(&label)?;
         return Ok(label);
     }
-    host.build(&label, tab_id, &swarm_window_title(&tab_label), bounds)?;
+    let hidden_at = host.build(&label, tab_id, &swarm_window_title(&tab_label), bounds)?;
     if host.tab_label(tab_id).is_none() {
         host.destroy(&label);
         return Err("That tab is closed.".to_string());
+    }
+    // A window built hidden that cannot be shown goes: else the next open would focus a window nobody sees.
+    if let Some(at) = hidden_at {
+        if let Err(err) = host.show_at(&label, at) {
+            host.destroy(&label);
+            return Err(err);
+        }
     }
     Ok(label)
 }
 
 /// Open `tab_id`'s Swarm window, or focus it when it is open already. `bounds`
-/// is the size and position the page remembered (logical px). Returns the label.
+/// is the size and position the page remembered ([`Bounds`]). Returns the label.
 #[tauri::command]
 pub async fn open_swarm_window(
     app: AppHandle,
     tab_id: String,
-    bounds: Option<Rect>,
+    bounds: Option<Bounds>,
 ) -> Result<String, String> {
     // Off the main thread: the build hands itself to the main thread and waits.
     tauri::async_runtime::spawn_blocking(move || open_with(&app, &tab_id, bounds))
@@ -279,9 +376,10 @@ impl SwarmHost for AppHandle {
         label: &str,
         tab_id: &str,
         title: &str,
-        bounds: Option<Rect>,
-    ) -> Result<(), String> {
-        let geometry = swarm_geometry(bounds, &screens(self));
+        bounds: Option<Bounds>,
+    ) -> Result<Option<(f64, f64)>, String> {
+        let desktop = Desktop::HOST;
+        let geometry = swarm_geometry(bounds, &monitors(self), desktop);
         let url = format!("index.html?swarm={tab_id}");
         let builder =
             tauri::WebviewWindowBuilder::new(self, label, tauri::WebviewUrl::App(url.into()))
@@ -292,11 +390,42 @@ impl SwarmHost for AppHandle {
                 .on_navigation(|url| {
                     crate::windows::navigation_allowed(url.as_str(), crate::windows::DEV_ORIGIN)
                 });
-        let builder = match geometry.position {
-            Some((x, y)) => builder.position(x, y),
-            None => builder,
-        };
-        builder.build().map_err(|err| err.to_string())?;
+        match (geometry.position, desktop) {
+            // The builder's position is logical; on macOS that is the point.
+            (Some((x, y)), Desktop::Points) => {
+                builder
+                    .position(x, y)
+                    .build()
+                    .map_err(|err| err.to_string())?;
+                Ok(None)
+            }
+            // Elsewhere a logical position is turned to physical px by the first monitor whose own scale puts it
+            // inside, which can be the wrong one: the window is built hidden, then `show_at` moves it in physical
+            // px and shows it.
+            (Some(at), Desktop::Physical) => {
+                builder
+                    .visible(false)
+                    .build()
+                    .map_err(|err| err.to_string())?;
+                Ok(Some(at))
+            }
+            (None, _) => {
+                builder.build().map_err(|err| err.to_string())?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn show_at(&self, label: &str, (x, y): (f64, f64)) -> Result<(), String> {
+        let window = self
+            .get_webview_window(label)
+            .ok_or_else(|| "That window is closed.".to_string())?;
+        let _ = window.set_position(tauri::PhysicalPosition::new(
+            x.round() as i32,
+            y.round() as i32,
+        ));
+        window.show().map_err(|err| err.to_string())?;
+        let _ = window.set_focus();
         Ok(())
     }
 
@@ -359,13 +488,6 @@ pub fn context_window(state: &StateStore, label: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    const SCREEN: Rect = Rect {
-        x: 0.0,
-        y: 0.0,
-        width: 1728.0,
-        height: 1117.0,
-    };
-
     #[test]
     fn swarm_pop_out_one_window_per_tab() {
         // One label per tab: popping the same tab out again finds (and focuses) the same window.
@@ -416,68 +538,189 @@ mod tests {
         assert_eq!(owner_window(tabs, "win-2"), None);
     }
 
+    /// A monitor at scale 1 (Windows desktop px are logical px there).
+    const fn monitor(x: f64, y: f64, width: f64, height: f64, scale: f64) -> Monitor {
+        Monitor {
+            x,
+            y,
+            width,
+            height,
+            scale,
+        }
+    }
+
+    const SCREEN: Monitor = monitor(0.0, 0.0, 1728.0, 1117.0, 1.0);
+
     #[test]
     fn swarm_pop_out_position_remembered() {
-        let kept = Rect {
+        let kept = Bounds {
             x: 900.0,
             y: 40.0,
             width: 820.0,
             height: 1000.0,
+            scale: Some(1.0),
         };
-        // On a screen: the size and the position come back.
-        assert_eq!(
-            swarm_geometry(Some(kept), &[SCREEN]),
-            Geometry {
-                width: 820.0,
-                height: 1000.0,
-                position: Some((900.0, 40.0)),
-            }
-        );
-        // On a second screen to the left (negative x) too.
-        let left = Rect {
-            x: -1920.0,
-            ..SCREEN
-        };
-        let there = Rect { x: -1500.0, ..kept };
-        assert_eq!(
-            swarm_geometry(Some(there), &[SCREEN, left]).position,
-            Some((-1500.0, 40.0))
-        );
-        // That screen gone: the size stays, the system places the window.
-        let gone = swarm_geometry(Some(there), &[SCREEN]);
-        assert_eq!(
-            (gone.width, gone.height, gone.position),
-            (820.0, 1000.0, None)
-        );
-        // Nothing remembered, or nonsense: the default size, no position.
-        let fresh = Geometry {
-            width: DEFAULT_SIZE.0,
-            height: DEFAULT_SIZE.1,
-            position: None,
-        };
-        assert_eq!(swarm_geometry(None, &[SCREEN]), fresh);
-        assert_eq!(
-            swarm_geometry(
-                Some(Rect {
+        for desktop in [Desktop::Points, Desktop::Physical] {
+            // On a screen: the size and the position come back.
+            assert_eq!(
+                swarm_geometry(Some(kept), &[SCREEN], desktop),
+                Geometry {
+                    width: 820.0,
+                    height: 1000.0,
+                    position: Some((900.0, 40.0)),
+                }
+            );
+            // On a second screen to the left (negative x) too.
+            let left = Monitor {
+                x: -1920.0,
+                ..SCREEN
+            };
+            let there = Bounds { x: -1500.0, ..kept };
+            assert_eq!(
+                swarm_geometry(Some(there), &[SCREEN, left], desktop).position,
+                Some((-1500.0, 40.0))
+            );
+            // That screen gone: the size stays, the system places the window.
+            let gone = swarm_geometry(Some(there), &[SCREEN], desktop);
+            assert_eq!(
+                (gone.width, gone.height, gone.position),
+                (820.0, 1000.0, None)
+            );
+            // Nothing remembered, or nonsense: the default size, no position.
+            let fresh = Geometry {
+                width: DEFAULT_SIZE.0,
+                height: DEFAULT_SIZE.1,
+                position: None,
+            };
+            assert_eq!(swarm_geometry(None, &[SCREEN], desktop), fresh);
+            for bad in [
+                Bounds {
                     width: f64::NAN,
                     ..kept
+                },
+                Bounds {
+                    scale: Some(f64::NAN),
+                    ..kept
+                },
+            ] {
+                assert_eq!(swarm_geometry(Some(bad), &[SCREEN], desktop), fresh);
+            }
+            // Too small or too big is clamped.
+            let tiny = swarm_geometry(
+                Some(Bounds {
+                    width: 10.0,
+                    height: 10.0,
+                    ..kept
                 }),
-                &[SCREEN]
-            ),
-            fresh
+                &[SCREEN],
+                desktop,
+            );
+            assert_eq!((tiny.width, tiny.height), MIN_SIZE);
+            let huge = swarm_geometry(Some(Bounds { width: 1e9, ..kept }), &[SCREEN], desktop);
+            assert_eq!(huge.width, MAX_SIDE);
+        }
+    }
+
+    /// dcv2-015: monitors with different scales. Windows (and Linux) place windows in physical px, macOS in points
+    /// (a monitor's physical px over its own scale); a position divided by its own monitor's scale can name a spot
+    /// on two monitors at once, so the kept position is physical px plus the window's scale.
+    #[test]
+    fn swarm_window_placement_mixed_dpi() {
+        // Windows: a 1080p monitor at 100% and, to its right, a 4K one at 200%.
+        let monitors = [
+            monitor(0.0, 0.0, 1920.0, 1080.0, 1.0),
+            monitor(1920.0, 0.0, 3840.0, 2160.0, 2.0),
+        ];
+        assert_eq!(
+            Desktop::Physical.rect(&monitors[1]),
+            Rect {
+                x: 1920.0,
+                y: 0.0,
+                width: 3840.0,
+                height: 2160.0,
+            }
         );
-        // Too small or too big is clamped.
-        let tiny = swarm_geometry(
-            Some(Rect {
-                width: 10.0,
-                height: 10.0,
-                ..kept
-            }),
-            &[SCREEN],
+        // A window on the 4K monitor, at physical (2000, 100): it opens there, not at (1000, 50) on the 1080p one
+        // (2000 / 2 = 1000 is inside both monitors' own-scale rects).
+        let on_4k = Bounds {
+            x: 2000.0,
+            y: 100.0,
+            width: 800.0,
+            height: 600.0,
+            scale: Some(2.0),
+        };
+        let at = swarm_geometry(Some(on_4k), &monitors, Desktop::Physical);
+        assert_eq!(at.position, Some((2000.0, 100.0)));
+        assert_eq!(
+            (at.width, at.height),
+            (800.0, 600.0),
+            "the size stays logical"
         );
-        assert_eq!((tiny.width, tiny.height), MIN_SIZE);
-        let huge = swarm_geometry(Some(Rect { width: 1e9, ..kept }), &[SCREEN]);
-        assert_eq!(huge.width, MAX_SIDE);
+        // Past the 4K monitor's right edge (5760 physical): off every screen.
+        let off = Bounds { x: 5760.0, ..on_4k };
+        assert_eq!(
+            swarm_geometry(Some(off), &monitors, Desktop::Physical).position,
+            None
+        );
+        // The grab point is logical: 48 px from the left edge is 96 physical px at 200%.
+        let edge = Bounds {
+            x: 5760.0 - 90.0,
+            ..on_4k
+        };
+        assert_eq!(
+            swarm_geometry(Some(edge), &monitors, Desktop::Physical).position,
+            None
+        );
+
+        // macOS: a Retina screen (200%) and, to its right, an external one at 100%, in points.
+        let monitors = [
+            monitor(0.0, 0.0, 3456.0, 2234.0, 2.0),
+            monitor(1728.0, 0.0, 1920.0, 1080.0, 1.0),
+        ];
+        assert_eq!(
+            Desktop::Points.rect(&monitors[0]),
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1728.0,
+                height: 1117.0,
+            }
+        );
+        // tao reports a monitor's position as its points times its own scale: (1728, 0) points at 100%.
+        assert_eq!(Desktop::Points.rect(&monitors[1]).x, 1728.0);
+        // A window on the external screen at (2000, 50) points, kept at its scale 1: (2000, 50) points.
+        let external = Bounds {
+            x: 2000.0,
+            y: 50.0,
+            width: 800.0,
+            height: 600.0,
+            scale: Some(1.0),
+        };
+        assert_eq!(
+            swarm_geometry(Some(external), &monitors, Desktop::Points).position,
+            Some((2000.0, 50.0))
+        );
+        // A window on the Retina screen at (300, 40) points, kept as physical (600, 80) at scale 2.
+        let retina = Bounds {
+            x: 600.0,
+            y: 80.0,
+            scale: Some(2.0),
+            ..external
+        };
+        assert_eq!(
+            swarm_geometry(Some(retina), &monitors, Desktop::Points).position,
+            Some((300.0, 40.0))
+        );
+
+        // Kept by an older build (no scale): its position cannot be trusted; the size still is.
+        let old = Bounds {
+            scale: None,
+            ..on_4k
+        };
+        for desktop in [Desktop::Points, Desktop::Physical] {
+            let g = swarm_geometry(Some(old), &monitors, desktop);
+            assert_eq!((g.width, g.height, g.position), (800.0, 600.0, None));
+        }
     }
 
     /// A desktop in memory: open tabs, open windows, and what was done to them.
@@ -491,6 +734,10 @@ mod tests {
         build_ms: u64,
         fail_build: Mutex<bool>,
         close_tab_while_building: bool,
+        /// Build hidden, to be shown at this place (Windows and Linux with a kept place).
+        hidden_at: Option<(f64, f64)>,
+        fail_show: Mutex<bool>,
+        shown: Mutex<Vec<(String, (f64, f64))>>,
     }
 
     impl FakeHost {
@@ -523,8 +770,8 @@ mod tests {
             label: &str,
             tab_id: &str,
             _title: &str,
-            _bounds: Option<Rect>,
-        ) -> Result<(), String> {
+            _bounds: Option<Bounds>,
+        ) -> Result<Option<(f64, f64)>, String> {
             std::thread::sleep(std::time::Duration::from_millis(self.build_ms));
             if *self.fail_build.lock().unwrap() {
                 return Err("no window".into());
@@ -534,6 +781,13 @@ mod tests {
             }
             *self.builds.lock().unwrap() += 1;
             self.windows.lock().unwrap().push(label.into());
+            Ok(self.hidden_at)
+        }
+        fn show_at(&self, label: &str, at: (f64, f64)) -> Result<(), String> {
+            if *self.fail_show.lock().unwrap() {
+                return Err("show failed".into());
+            }
+            self.shown.lock().unwrap().push((label.into(), at));
             Ok(())
         }
         fn destroy(&self, label: &str) {
@@ -543,6 +797,45 @@ mod tests {
         fn window_labels(&self) -> Vec<String> {
             self.windows.lock().unwrap().clone()
         }
+    }
+
+    /// dcv2-015 review: a window built hidden whose show fails is destroyed, so the next open builds a new one
+    /// instead of focusing a window nobody can see.
+    #[test]
+    fn a_failed_show_leaves_no_hidden_window() {
+        let host = FakeHost {
+            hidden_at: Some((2000.0, 100.0)),
+            ..FakeHost::with_tab("tab_hidden")
+        };
+        *host.fail_show.lock().unwrap() = true;
+        assert_eq!(
+            open_with(&host, "tab_hidden", None).unwrap_err(),
+            "show failed"
+        );
+        assert!(host.window_labels().is_empty());
+        assert_eq!(*host.destroyed.lock().unwrap(), ["swarm-tab_hidden"]);
+        assert!(!opening_now("swarm-tab_hidden"));
+        // The next open builds again and shows it at its place.
+        *host.fail_show.lock().unwrap() = false;
+        assert_eq!(
+            open_with(&host, "tab_hidden", None).unwrap(),
+            "swarm-tab_hidden"
+        );
+        assert_eq!(*host.builds.lock().unwrap(), 2);
+        assert!(host.focused.lock().unwrap().is_empty());
+        assert_eq!(
+            *host.shown.lock().unwrap(),
+            [("swarm-tab_hidden".to_string(), (2000.0, 100.0))]
+        );
+        // A tab closed while its hidden window was built: destroyed, never shown.
+        let host = FakeHost {
+            hidden_at: Some((2000.0, 100.0)),
+            close_tab_while_building: true,
+            ..FakeHost::with_tab("tab_gone_hidden")
+        };
+        assert!(open_with(&host, "tab_gone_hidden", None).is_err());
+        assert!(host.window_labels().is_empty());
+        assert!(host.shown.lock().unwrap().is_empty());
     }
 
     #[test]

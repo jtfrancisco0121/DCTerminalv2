@@ -2584,13 +2584,8 @@ mod tests {
     /// dcv2-012: a PermissionRequest is its own opt-in kind, once per wait, named by the agent only.
     #[test]
     fn waiting_alert_separate_toggle_default_off() {
-        let fixture = |name: &str| -> serde_json::Value {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("src/fixtures/claude-2.1.287/hooks")
-                .join(name);
-            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-        };
-        let ask = fixture("PermissionRequest.synthetic.json");
+        // The main session's request of the real 2.1.326 capture (dcv2-015).
+        let ask = real_permission_request().pop().unwrap();
         let mut d = Detector::default();
         d.diff(observed(vec![tab("a")], vec![]), T);
         let (server, a) = ingest(&[ask.clone(), ask.clone()]);
@@ -2605,7 +2600,7 @@ mod tests {
         let payload =
             serde_json::to_string(&crate::observe::notify::AttentionPayload::of(&fired[0]))
                 .unwrap();
-        for secret in ["touch one.txt", "Create one.txt", "acceptEdits"] {
+        for secret in ["touch toy-file.txt", "Create a file", "acceptEdits"] {
             assert!(
                 !fired[0].text().contains(secret) && !payload.contains(secret),
                 "{secret}"
@@ -2634,6 +2629,57 @@ mod tests {
         assert!(Kind::AgentWaiting.is_opt_in());
         assert_eq!(Kind::from_key("agent-waiting"), Some(Kind::AgentWaiting));
         assert_ne!(Kind::AgentWaiting.key(), Kind::CriticalFinding.key());
+    }
+
+    /// The real 2.1.326 capture (dcv2-015): SubagentStart, then the sub-agent's and the main session's
+    /// PermissionRequest for the same `touch`, sanitized.
+    fn real_permission_request() -> Vec<serde_json::Value> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/fixtures/claude-2.1.326/hooks/PermissionRequest.real.jsonl");
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// dcv2-015: the real capture through the real ingest path: one waiting alert per agent wait (the sub-agent's,
+    /// then the main session's), never the tool's input.
+    #[test]
+    fn real_2_1_326_permission_request_waits() {
+        let payloads = real_permission_request();
+        assert_eq!(payloads.len(), 3);
+        assert_eq!(payloads[0]["hook_event_name"], "SubagentStart");
+        assert!(payloads[1]["agent_id"].is_string() && payloads[2].get("agent_id").is_none());
+        let mut d = Detector::default();
+        d.diff(observed(vec![tab("a")], vec![]), T);
+        let (_server, a) = ingest(&payloads);
+        let fired = d.diff(observed(vec![a.clone()], vec![]), T + 2_000);
+        assert_eq!(kinds(&fired), [Kind::AgentWaiting, Kind::AgentWaiting]);
+        let seqs: Vec<_> = fired.iter().map(Event::critical_seq).collect();
+        assert_eq!(
+            seqs,
+            [Some(2), Some(3)],
+            "each wait opens on its own request"
+        );
+        for event in &fired {
+            let payload =
+                serde_json::to_string(&crate::observe::notify::AttentionPayload::of(event))
+                    .unwrap();
+            for secret in [
+                "touch toy-file.txt",
+                "Create a file",
+                "acceptEdits",
+                "/work/toy",
+            ] {
+                assert!(
+                    !event.text().contains(secret) && !payload.contains(secret),
+                    "{secret} in {payload}"
+                );
+            }
+        }
+        // Polled again: the same two waits never fire again.
+        assert!(d.diff(observed(vec![a], vec![]), T + 600_000).is_empty());
     }
 
     /// dcv2-012: the 3rd consecutive non-interrupted failed tool of one agent alerts once, as a critical finding.

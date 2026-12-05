@@ -739,6 +739,103 @@ describe("SwarmPage replay (dcv2-008)", () => {
     expect(nodeNames()).toEqual(live);
   });
 
+  it("replay_side_card_follows_cursor: the selected agent's card shows it at the cursor; the capture policy still holds", async () => {
+    // The implementer's two model calls: 2 s and 4.5 s in (it runs from 1 s to 5 s).
+    const call = (offset: number, atMs: number) => ({ ...llmCall("a1", offset), at: new Date(fx.startMs + atMs).toISOString() }) as FlightEvent;
+    const calls = { ...session("full"), page: { events: [call(1, 2000), call(2, 4500)], nextCursor: null } };
+    flightSession.mockReset().mockResolvedValue(calls);
+    flightContent.mockReset().mockImplementation(async (_t, ref) => ({
+      text: (ref as { offset: number }).offset === 1 ? "first message" : "second message",
+      redactions: 0,
+      policy: "full",
+    }));
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    const slider = screen.getByRole("slider", { name: "Replay position" });
+    const fact = (name: string) => within(screen.getByRole("region", { name: "Selected agent" })).getByText(name).nextElementSibling?.textContent;
+    const side = () => screen.getByRole("region", { name: "Selected agent" }).textContent ?? "";
+
+    // Event 3 (3 s in): the implementer is running, 2 s old, and its first message is its last so far.
+    fireEvent.change(slider, { target: { value: "2" } });
+    fireEvent.click(within(screen.getByRole("list", { name: "Agents" })).getByRole("button", { name: /^implementer/ }));
+    await flush();
+    await flush();
+    expect(fact("Status")).toBe("running");
+    expect(fact("Time")).toBe("2 s");
+    // Its final tokens and cost are not its state at the cursor.
+    expect(fact("Tokens")).toBe("—");
+    expect(fact("Cost")).toBe("—");
+    expect(side()).toContain("first message");
+    expect(side()).not.toContain("second message");
+    const reads = flightSession.mock.calls.length;
+
+    // Event 4 (5 s in): it finished; its own status, time, tokens and its last message.
+    fireEvent.change(slider, { target: { value: "3" } });
+    await flush();
+    await flush();
+    expect(fact("Status")).toBe("completed");
+    expect(fact("Time")).toBe("4 s");
+    expect(fact("Tokens")).toBe("40k");
+    expect(side()).toContain("second message");
+    // The trace is read once per agent, not once per cursor step.
+    expect(flightSession).toHaveBeenCalledTimes(reads);
+
+    // Back to live: the last message overall.
+    fireEvent.change(slider, { target: { value: "2" } });
+    await flush();
+    await flush();
+    expect(side()).toContain("first message");
+    fireEvent.click(screen.getByRole("button", { name: "Back to live" }));
+    await flush();
+    await flush();
+    expect(side()).toContain("second message");
+  });
+
+  it("replay_side_card_follows_cursor: between two replay steps the card keeps its message until the new one lands (no Reading… flicker)", async () => {
+    const call = (offset: number, atMs: number) => ({ ...llmCall("a1", offset), at: new Date(fx.startMs + atMs).toISOString() }) as FlightEvent;
+    flightSession.mockReset().mockResolvedValue({ ...session("full"), page: { events: [call(1, 2000), call(2, 4500)], nextCursor: null } });
+    let land: (v: { text: string; redactions: number; policy: string }) => void = () => {};
+    flightContent.mockReset().mockImplementation(async (_t, ref) =>
+      (ref as { offset: number }).offset === 1
+        ? { text: "first message", redactions: 0, policy: "full" }
+        : new Promise((resolve) => (land = resolve)),
+    );
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    const slider = screen.getByRole("slider", { name: "Replay position" });
+    const side = () => screen.getByRole("region", { name: "Selected agent" }).textContent ?? "";
+    fireEvent.change(slider, { target: { value: "2" } });
+    fireEvent.click(within(screen.getByRole("list", { name: "Agents" })).getByRole("button", { name: /^implementer/ }));
+    await flush();
+    await flush();
+    expect(side()).toContain("first message");
+    // The next step's read is still on its way: the card keeps the message it has.
+    fireEvent.change(slider, { target: { value: "3" } });
+    await flush();
+    expect(side()).not.toContain("Reading…");
+    expect(side()).toContain("first message");
+    await act(async () => land({ text: "second message", redactions: 0, policy: "full" }));
+    expect(side()).toContain("second message");
+    expect(side()).not.toContain("Reading…");
+  });
+
+  it("replay_side_card_follows_cursor: a hidden capture policy hides the message at every cursor, and reads none", async () => {
+    flightSession.mockReset().mockResolvedValue(session("metadata"));
+    flightContent.mockReset().mockResolvedValue({ text: "should never show", redactions: 0, policy: "metadata" });
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    const slider = screen.getByRole("slider", { name: "Replay position" });
+    for (const at of ["2", "3", "7"]) {
+      fireEvent.change(slider, { target: { value: at } });
+      await flush();
+      await flush();
+      const side = screen.getByRole("region", { name: "Selected agent" }).textContent ?? "";
+      expect(side, at).toContain("Hidden by the capture policy (metadata)");
+      expect(side, at).not.toContain("should never show");
+    }
+    expect(flightContent).not.toHaveBeenCalled();
+  });
+
   it("a live (unfinished) run offers no replay", async () => {
     readRun.mockResolvedValue({ ...RUN, stage: "building" } as RunView);
     await open();

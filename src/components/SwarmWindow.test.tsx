@@ -91,6 +91,7 @@ vi.mock("./SwarmPage", () => ({
     focusSeq?: number | null;
     onPopIn?: () => void;
     onPopOut?: () => void;
+    onOpenTrace?: (agentId: string) => void;
     onClose: () => void;
   }) => (
     <section role="region" aria-label="Swarm">
@@ -99,6 +100,7 @@ vi.mock("./SwarmPage", () => ({
       </span>
       <span data-testid="run-dir">{props.runDir ?? "none"}</span>
       {props.onPopIn && <button onClick={props.onPopIn}>Pop in</button>}
+      {props.onOpenTrace && <button onClick={() => props.onOpenTrace!("a2")}>Open in Trace</button>}
       <button onClick={props.onClose}>Close</button>
     </section>
   ),
@@ -141,6 +143,22 @@ describe("SwarmWindow (dcv2-013)", () => {
     expect(order).toEqual(["focusTab tab_1", "emitTo win-2 swarm-pop-in tab_1", "destroy"]);
   });
 
+  it("swarm_window_open_in_trace: Open in Trace brings the tab's window to the front and opens the agent's Trace there; this window stays", async () => {
+    state = { ...state, tabs: [{ ...tab, runDir: "/runs/r-1" }] };
+    render(<SwarmWindow tabId="tab_1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open in Trace" }));
+    await vi.waitFor(() => expect(emitTo).toHaveBeenCalled());
+    expect(emitTo).toHaveBeenCalledWith("win-2", "swarm-open-trace", { tabId: "tab_1", agentId: "a2" });
+    expect(order).toEqual(["focusTab tab_1", "emitTo win-2 swarm-open-trace [object Object]"]);
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it("swarm_window_open_in_trace: a plain tab (no run) offers no Open in Trace, as in the page", async () => {
+    render(<SwarmWindow tabId="tab_1" />);
+    await screen.findByTestId("props");
+    expect(screen.queryByRole("button", { name: "Open in Trace" })).toBeNull();
+  });
+
   it("Close closes the window only", async () => {
     render(<SwarmWindow tabId="tab_1" />);
     fireEvent.click(await screen.findByRole("button", { name: "Close" }));
@@ -165,10 +183,22 @@ describe("SwarmWindow (dcv2-013)", () => {
       windowHandlers.get("resized")?.();
       await vi.advanceTimersByTimeAsync(1000);
     });
-    // Logical px: the physical place over the scale factor.
-    expect(JSON.parse(window.localStorage.getItem(SWARM_BOUNDS_KEY)!)).toEqual({ x: 900, y: 40, width: 820, height: 1000 });
+    // dcv2-015: the position in physical px with the window's scale (the backend places it per platform), the
+    // size in logical px.
+    const kept = { x: 1800, y: 80, width: 820, height: 1000, scale: 2 };
+    expect(JSON.parse(window.localStorage.getItem(SWARM_BOUNDS_KEY)!)).toEqual(kept);
     await openSwarmWindow("tab_1");
-    expect(invoke).toHaveBeenCalledWith("open_swarm_window", { tabId: "tab_1", bounds: { x: 900, y: 40, width: 820, height: 1000 } });
+    expect(invoke).toHaveBeenCalledWith("open_swarm_window", { tabId: "tab_1", bounds: kept });
+  });
+
+  it("swarm_window_placement_mixed_dpi: a place kept before dcv2-015 (no scale) goes as it was, and the backend keeps only its size", async () => {
+    window.localStorage.setItem(SWARM_BOUNDS_KEY, JSON.stringify({ x: 900, y: 40, width: 820, height: 1000 }));
+    await openSwarmWindow("tab_1");
+    expect(invoke).toHaveBeenLastCalledWith("open_swarm_window", { tabId: "tab_1", bounds: { x: 900, y: 40, width: 820, height: 1000 } });
+    // A scale that is not a positive number is nonsense.
+    window.localStorage.setItem(SWARM_BOUNDS_KEY, JSON.stringify({ x: 900, y: 40, width: 820, height: 1000, scale: 0 }));
+    await openSwarmWindow("tab_1");
+    expect(invoke).toHaveBeenLastCalledWith("open_swarm_window", { tabId: "tab_1", bounds: null });
   });
 
   it("nothing kept, or nonsense kept: the backend picks the default place", async () => {
@@ -187,6 +217,37 @@ describe("SwarmWindow (dcv2-013)", () => {
     render(<SwarmWindow tabId="tab_1" />);
     expect(await screen.findByText("This tab is closed.")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Swarm" })).toBeNull();
+  });
+
+  it("swarm_window_ctrl_shift_w_closes_it: Ctrl+Shift+W (Windows, Linux: no native menu) closes this window only", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get");
+    try {
+      for (const name of ["Win32", "Linux x86_64"]) {
+        platform.mockReturnValue(name);
+        destroy.mockClear();
+        render(<SwarmWindow tabId="tab_1" />);
+        await screen.findByTestId("props");
+        // Another shortcut (a new tab) does nothing here.
+        fireEvent.keyDown(window, { key: "T", ctrlKey: true, shiftKey: true });
+        expect(destroy, name).not.toHaveBeenCalled();
+        const event = new KeyboardEvent("keydown", { key: "W", ctrlKey: true, shiftKey: true, cancelable: true });
+        await act(async () => void window.dispatchEvent(event));
+        expect(destroy, name).toHaveBeenCalledTimes(1);
+        expect(event.defaultPrevented, name).toBe(true);
+        cleanup();
+      }
+      // macOS: Cmd+W is the menu's (the test above); the page leaves the key alone.
+      platform.mockReturnValue("MacIntel");
+      destroy.mockClear();
+      render(<SwarmWindow tabId="tab_1" />);
+      await screen.findByTestId("props");
+      fireEvent.keyDown(window, { key: "w", metaKey: true });
+      expect(destroy).not.toHaveBeenCalled();
+      expect(emitTo).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it("the menu's Close Tab (Cmd+W, kept by a Swarm window: windows.rs SWARM_OWN_ITEMS) closes this window only", async () => {

@@ -11,10 +11,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
-/// `ok()` within about 2 s. A lock dropped by one test can look held for a
-/// moment: a child another test thread is forking shares the open file
-/// (and its `flock`) until its `exec` closes it (O_CLOEXEC). Production
-/// never re-takes a lock that fast; tests that do wait for that window.
+/// `ok()` within about 2 s, for state that settles a moment later: a post a
+/// listener thread handles, or a lock released by a plain close (the app
+/// lock). Such a lock can look held for a moment after its drop: a child
+/// another test thread is forking shares the open file (and its `flock`)
+/// until its `exec` closes it (O_CLOEXEC). A post lock (clickup/trust.rs)
+/// unlocks on drop (dcv2-011), so it is free at once and its tests do not
+/// wait.
 pub fn eventually(mut ok: impl FnMut() -> bool) -> bool {
     for _ in 0..100 {
         if ok() {
